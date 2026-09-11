@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments (all possible locations)
+venv/
+env/
+ENV/
+.venv/
+backend/venv/
+
+# Node.js / Next.js (all possible locations)
+node_modules/
+**/node_modules/
+backend/frontend/node_modules/
+.next/
+**/.next/
+backend/frontend/.next/
+out/
+backend/frontend/out/
+
+# Database files
+*.db
+*.sqlite3
+spectacle_advisor.db
+tests/spectacle_advisor.db
+
+# Local uploads / generated storage
+storage/uploads/
+storage/frames/
+
+# Environment / secrets
+.env
+.env.local
+.env.*.local
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# pytest cache
+.pytest_cache/
+
+# IDE
+.vscode/
+.idea/
