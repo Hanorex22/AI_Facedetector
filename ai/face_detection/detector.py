@@ -166,22 +166,21 @@ class ModularFaceDetector(BaseFaceDetector):
         if self._haar_cascade is not None and not self._haar_cascade.empty():
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
             faces = self._haar_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
-            if len(faces) == 0:
-                return FaceDetectionResult(False, 0, 0.0, error_message="No face detected. Please position your face clearly in front of the camera.")
             if len(faces) > 1:
                 return FaceDetectionResult(True, len(faces), 0.85, error_message="Multiple faces detected. Please make sure only one person is visible.")
+            if len(faces) == 1:
+                fx, fy, fw, fh = faces[0]
+                norm_bbox = (float(fx / w), float(fy / h), float(fw / w), float(fh / h))
+                norm_center = (float((fx + fw / 2.0) / w), float((fy + fh / 2.0) / h))
+                return FaceDetectionResult(
+                    face_detected=True,
+                    face_count=1,
+                    confidence=0.88,
+                    bbox=norm_bbox,
+                    center=norm_center,
+                    rotation={"yaw": 0.0, "pitch": 0.0, "roll": 0.0}
+                )
 
-            fx, fy, fw, fh = faces[0]
-            norm_bbox = (float(fx / w), float(fy / h), float(fw / w), float(fh / h))
-            norm_center = (float((fx + fw / 2.0) / w), float((fy + fh / 2.0) / h))
-            return FaceDetectionResult(
-                face_detected=True,
-                face_count=1,
-                confidence=0.88,
-                bbox=norm_bbox,
-                center=norm_center,
-                rotation={"yaw": 0.0, "pitch": 0.0, "roll": 0.0}
-            )
 
         # Fallback to skin-region contour & ellipse analysis
         try:

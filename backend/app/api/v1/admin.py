@@ -1,19 +1,60 @@
+import os
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.database import get_db
 from ...core.config import settings
+from ...core.security import require_admin
 from ...services.frame_service import frame_service
 from ...repositories.analysis_repository import analysis_repo
 from ...schemas.frame import FrameCreate, FrameUpdate
+from storage.storage_service import storage_service
 
-router = APIRouter(prefix="/admin", tags=["Admin"])
+ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+ALLOWED_IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
+MAX_LENS_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+router = APIRouter(
+    prefix="/admin",
+    tags=["Admin"],
+    dependencies=[Depends(require_admin)],
+)
 
 @router.get("/analytics", response_model=Dict[str, Any])
 async def get_admin_analytics(db: AsyncSession = Depends(get_db)):
     """Retrieve platform analytics: total scans, average quality, popular face shapes, frame catalog count."""
     return await analysis_repo.get_analytics_summary(db)
+
+
+@router.post("/upload-image", response_model=Dict[str, Any])
+async def admin_upload_lens_image(file: UploadFile = File(...)):
+    """Upload and validate a lens/frame image (PNG, JPG, JPEG, WEBP up to 10 MB)."""
+    filename = file.filename or "lens.png"
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image format. Allowed formats: PNG, JPG, JPEG, WEBP.",
+        )
+    if file.content_type and file.content_type.lower() not in ALLOWED_IMAGE_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid image MIME type. Allowed formats: PNG, JPG, JPEG, WEBP.",
+        )
+    content = await file.read()
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded image file is empty.",
+        )
+    if len(content) > MAX_LENS_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Image file exceeds maximum allowed size of 10 MB.",
+        )
+    saved_url = await storage_service.save_file(content, filename, subfolder="lenses")
+    return {"status": "success", "url": saved_url}
 
 
 @router.post("/frames", response_model=Dict[str, Any])

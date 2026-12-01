@@ -143,7 +143,8 @@ class AnalysisPipeline:
 
         # 3. Blur / Sharpness Check (Laplacian variance)
         laplacian_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        blur_ok = (laplacian_var >= 45.0)
+        blur_ok = (laplacian_var >= 15.0)
+
 
         # 4. Face Detection & Position Check
         face_ok = detection.face_detected and detection.face_count == 1
@@ -184,7 +185,8 @@ class AnalysisPipeline:
         elif not pos_ok:
             error_msg = "Please face directly toward the camera for accurate frame fit."
 
-        is_acceptable = (score >= 60 and face_ok)
+        is_acceptable = (detection.face_detected and score >= 45)
+
 
         return PhotoQualityResult(score, is_acceptable, checks, metrics, error_msg)
 

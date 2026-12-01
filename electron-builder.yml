@@ -1,0 +1,52 @@
+appId: com.aispectacle.advisor
+productName: AI Spectacle Advisor
+copyright: "Copyright © 2026 AI Spectacle Advisor"
+
+directories:
+  output: dist
+  buildResources: resources
+
+files:
+  - "electron/**/*"
+  - "resources/**/*"
+  - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
+  - "!**/node_modules/*/{test,__tests__,tests,powertest,example,examples}"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: resources/icon.ico
+  artifactName: "AI-Spectacle-Advisor-Setup-${version}.${ext}"
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: "AI Spectacle Advisor"
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+
+mac:
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+    - target: zip
+  icon: resources/icon.png
+  category: public.app-category.lifestyle
+  artifactName: "AI-Spectacle-Advisor-Mac-${version}.${ext}"
+
+linux:
+  target:
+    - target: AppImage
+    - target: deb
+  icon: resources/icon.png
+  category: Utility
+  artifactName: "AI-Spectacle-Advisor-Linux-${version}.${ext}"

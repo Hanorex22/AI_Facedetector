@@ -51,34 +51,63 @@ class FrameRecommendationEngine:
         recommended_size = profile.get("frameSize", {}).get("category", "MEDIUM").upper()
 
         frame_shape = frame.get("shape", "Rectangle")
-        frame_color = frame.get("color", "Black")
-        frame_color_fam = frame.get("color_family", frame_color)
-        frame_size = frame.get("size", "Medium").upper()
-        frame_style = frame.get("style", "Classic")
-        frame_material = frame.get("material", "Acetate")
+        lens_shape = frame.get("lens_shape") or frame_shape
+        frame_color = frame.get("color") or "Classic"
+        frame_color_fam = frame.get("color_family") or frame_color
+        frame_size = (frame.get("size") or "Medium").upper()
+        frame_style = frame.get("style") or "Classic"
+        frame_material = frame.get("material") or "Acetate"
+        compatibility = frame.get("compatibility") or {}
 
-        # 1. Face Shape Compatibility (0 - 100)
+        # 1. Face Shape Compatibility (0 - 100) — evaluates both frame shape and lens shape
         shape_rules = FACE_SHAPE_RULES.get(face_shape, FACE_SHAPE_RULES["OVAL"])
-        if any(p.lower() in frame_shape.lower() for p in shape_rules["preferred"]):
-            score_shape = 96
-        elif any(a.lower() in frame_shape.lower() for a in shape_rules.get("acceptable", [])):
-            score_shape = 84
-        elif any(av.lower() in frame_shape.lower() for av in shape_rules.get("avoid", [])):
-            score_shape = 58
-        else:
-            score_shape = 78
 
-        # 2. Facial Proportion Compatibility (0 - 100)
-        # Deep frames balance elongated faces; slim frames balance shorter faces
+        def _score_shape_token(token: str) -> int:
+            if any(p.lower() in token.lower() for p in shape_rules["preferred"]):
+                return 96
+            if any(a.lower() in token.lower() for a in shape_rules.get("acceptable", [])):
+                return 84
+            if any(av.lower() in token.lower() for av in shape_rules.get("avoid", [])):
+                return 58
+            return 78
+
+        frame_shape_score = _score_shape_token(frame_shape)
+        if lens_shape.lower() != frame_shape.lower():
+            lens_shape_score = _score_shape_token(lens_shape)
+            score_shape = int(round(0.6 * frame_shape_score + 0.4 * lens_shape_score))
+        else:
+            score_shape = frame_shape_score
+
+        # 2. Facial Proportion & Landmark Alignment Compatibility (0 - 100)
+        # Deep frames/lenses balance elongated faces; slim frames balance shorter faces
         elongation = profile.get("faceShape", {}).get("measurements", {}).get("elongationRatio", 1.35)
+        eye_symmetry = profile.get("eye", {}).get("symmetryScore", 0.95)
         if elongation > 1.45:
-            # Long face -> needs deeper frame (Wayfarer, Aviator, Square)
-            score_proportion = 94 if any(s in frame_shape for s in ["Wayfarer", "Aviator", "Square", "Round"]) else 80
+            # Long face -> needs deeper frame/lens (Wayfarer, Aviator, Square, Round)
+            deep_match = any(s in frame_shape or s in lens_shape for s in ["Wayfarer", "Aviator", "Square", "Round"])
+            score_proportion = 94 if deep_match else 80
         elif elongation < 1.18:
-            # Short / round face -> needs wider, narrower frame (Rectangle, Geometric)
-            score_proportion = 94 if any(s in frame_shape for s in ["Rectangle", "Geometric", "Wayfarer"]) else 78
+            # Short / round face -> needs wider, narrower frame/lens (Rectangle, Geometric, Wayfarer)
+            wide_match = any(s in frame_shape or s in lens_shape for s in ["Rectangle", "Geometric", "Wayfarer", "Browline"])
+            score_proportion = 94 if wide_match else 78
         else:
             score_proportion = 92
+
+        # Factor in actual frame dimensions if provided in compatibility metadata
+        dims = compatibility.get("dimensions") if isinstance(compatibility, dict) else None
+        est_lens_width_str = str(profile.get("frameSize", {}).get("estimatedLensWidth", ""))
+        if isinstance(dims, dict) and dims.get("lensWidthMm") and est_lens_width_str:
+            try:
+                target_w = float(est_lens_width_str.replace("mm", "").split("-")[0].strip())
+                diff_mm = abs(float(dims["lensWidthMm"]) - target_w)
+                if diff_mm <= 2.0:
+                    score_proportion = min(100, score_proportion + 3)
+                elif diff_mm > 6.0:
+                    score_proportion = max(60, score_proportion - 6)
+            except (ValueError, TypeError):
+                pass
+        if eye_symmetry >= 0.92:
+            score_proportion = min(100, score_proportion + 1)
 
         # 3. Frame Size Compatibility (0 - 100)
         if frame_size == recommended_size:
@@ -158,12 +187,16 @@ class FrameRecommendationEngine:
             "style": score_style
         }
 
-        # Deterministic natural explanation
+        # Deterministic natural explanation (estimated visual suitability)
         shape_reason = shape_rules.get("reasoning", "")
-        tone_reason = ut_rule.get("reasoning", "")
+        lens_note = (
+            f" with a {lens_shape.lower()} lens profile"
+            if lens_shape.lower() != frame_shape.lower()
+            else ""
+        )
         explanation = (
-            f"Your {face_shape.lower()} face shape pairs exceptionally well with this {frame_shape.lower()} design. "
-            f"{shape_reason} In addition, the {frame_color.lower()} finish beautifully flatters your {undertone.lower()} undertone and {contrast_level.lower()} facial contrast."
+            f"Your {face_shape.lower()} face shape pairs well with this {frame_shape.lower()} design{lens_note} (estimated visual suitability). "
+            f"{shape_reason} In addition, the {frame_color.lower()} finish complements your {undertone.lower()} undertone and {contrast_level.lower()} facial contrast."
         )
 
         return FrameRecommendation(

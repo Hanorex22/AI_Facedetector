@@ -1,14 +1,19 @@
 import os
 import sys
 from contextlib import asynccontextmanager
+# pyrefly: ignore [missing-import]
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-# Ensure project root is in sys.path
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+# Ensure project root and backend dir are in sys.path
+_project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+_backend_dir = os.path.abspath(os.path.dirname(__file__))
+for _p in [_project_root, _backend_dir]:
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from backend.app.core.config import settings
 from backend.app.core.database import engine, Base, AsyncSessionLocal

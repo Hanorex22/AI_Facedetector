@@ -1,0 +1,64 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: spectacle_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: spectacle
+      POSTGRES_PASSWORD: spectacle_secret_password
+      POSTGRES_DB: spectacle_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U spectacle -d spectacle_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: spectacle_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    container_name: spectacle_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://spectacle:spectacle_secret_password@postgres:5432/spectacle_db
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: production-secret-key-spectacle-advisor-ai-2026
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - storage_data:/app/storage
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.frontend
+    container_name: spectacle_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: http://backend:8000/api/v1
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+  storage_data:

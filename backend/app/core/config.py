@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     SECRET_KEY: str = os.getenv("SECRET_KEY", "super-secret-production-quality-spectacle-key-change-in-prod-78921")
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 # 24 hours
+    ADMIN_USERNAME: str = os.getenv("ADMIN_USERNAME", "admin")
+    ADMIN_PASSWORD: str = os.getenv("ADMIN_PASSWORD", "1287")
+    ADMIN_PASSWORD_HASH: str = os.getenv("ADMIN_PASSWORD_HASH", "")
     
     # Database: Supports SQLite (aiosqlite) locally out-of-the-box and PostgreSQL (asyncpg/psycopg) in Docker/Prod
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./spectacle_advisor.db")
@@ -53,5 +56,6 @@ class Settings(BaseSettings):
     class Config:
         case_sensitive = True
         env_file = ".env"
+        extra = "ignore"
 
 settings = Settings()

@@ -1,0 +1,44 @@
+{
+  "name": "ai-spectacle-advisor",
+  "version": "1.0.0",
+  "description": "AI Spectacle Advisor — Precision Optical Consultation & Photorealistic Virtual Try-On Platform",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev:backend": "python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev": "concurrently -k -n \"BACKEND,FRONTEND\" -c \"cyan,magenta\" \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "build:frontend": "cd frontend && npm run build",
+    "app:desktop": "electron electron/main.js",
+    "build:windows": "npm run build:frontend && electron-builder --win",
+    "build:mac": "npm run build:frontend && electron-builder --mac",
+    "build:linux": "npm run build:frontend && electron-builder --linux",
+    "build:android": "npm run build:frontend && cd android && gradlew assembleDebug",
+    "sync:android": "npx cap sync android",
+    "sync:ios": "npx cap sync ios",
+    "test:backend": "python -m pytest backend/tests",
+    "test:frontend": "cd frontend && npm run build",
+    "generate:assets": "python scripts/generate_app_assets.py"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.2",
+    "@capacitor/core": "^6.1.2",
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/ios": "^6.1.2",
+    "concurrently": "^8.2.2",
+    "electron": "^31.3.0",
+    "electron-builder": "^24.13.3"
+  },
+  "keywords": [
+    "eyewear",
+    "spectacles",
+    "virtual-try-on",
+    "ai-face-detector",
+    "computer-vision",
+    "cross-platform",
+    "electron",
+    "android",
+    "ios"
+  ],
+  "author": "AI Spectacle Advisor Team",
+  "license": "MIT"
+}

@@ -7,24 +7,40 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+release/
 .eggs/
 
-# Virtual environments (all possible locations)
+# Virtual environments
 venv/
 env/
 ENV/
 .venv/
 backend/venv/
 
-# Node.js / Next.js (all possible locations)
+# Node.js / Next.js
 node_modules/
 **/node_modules/
-backend/frontend/node_modules/
 .next/
 **/.next/
-backend/frontend/.next/
 out/
-backend/frontend/out/
+**/out/
+*.tsbuildinfo
+
+# Leftover nested repo folder
+Ai_facedetect/
+
+# Android build artifacts
+android/.gradle/
+android/app/build/
+android/build/
+*.apk
+*.aab
+*.keystore
+
+# iOS build artifacts
+ios/App/Pods/
+ios/App/build/
+ios/App/DerivedData/
 
 # Database files
 *.db
@@ -32,9 +48,10 @@ backend/frontend/out/
 spectacle_advisor.db
 tests/spectacle_advisor.db
 
-# Local uploads / generated storage
+# Storage (keep frame assets, ignore dynamic user uploads)
 storage/uploads/
-storage/frames/
+storage/temp_faces/
+storage/tryon_snapshots/
 
 # Environment / secrets
 .env
@@ -45,7 +62,7 @@ storage/frames/
 .DS_Store
 Thumbs.db
 
-# pytest cache
+# Test cache
 .pytest_cache/
 
 # IDE

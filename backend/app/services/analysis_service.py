@@ -105,23 +105,26 @@ class AnalysisService:
             return None
         
         recs = await analysis_repo.get_recommendations(db, analysis_id)
-        # Fetch frame details for each recommendation
+        # Fetch frame details for each recommendation (exclude deleted frames)
         formatted_recs = []
         for r in recs:
             frame = await frame_repo.get_by_id(db, r.frame_id)
+            if not frame:
+                continue
             formatted_recs.append({
                 "frameId": r.frame_id,
-                "frameName": frame.name if frame else "Spectacle Frame",
-                "brand": frame.brand if frame else "Artisan Eyewear",
+                "frameName": frame.name,
+                "brand": frame.brand or "",
                 "matchScore": r.match_score,
                 "breakdown": r.breakdown,
                 "explanation": r.explanation,
-                "shape": frame.shape if frame else "",
-                "color": frame.color if frame else "",
-                "size": frame.size if frame else "",
-                "price": frame.price if frame else 180.0,
-                "image_url": frame.image_url if frame else "",
-                "tryon_asset_url": frame.tryon_asset_url or (frame.image_url if frame else "")
+                "shape": frame.shape,
+                "lens_shape": frame.lens_shape or frame.shape,
+                "color": frame.color,
+                "size": frame.size,
+                "price": frame.price,
+                "image_url": frame.image_url,
+                "tryon_asset_url": frame.tryon_asset_url or frame.image_url
             })
 
         return {
