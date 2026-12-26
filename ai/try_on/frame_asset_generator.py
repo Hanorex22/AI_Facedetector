@@ -347,6 +347,7 @@ class FrameAssetGenerator:
         shape: str,
         color: str = "#111827",
         material: str = "Acetate",
+        category: str = "Normal Glasses",
     ) -> Image.Image:
         """
         Generate a 600×220 RGBA PNG for the given frame shape and color.
@@ -375,8 +376,12 @@ class FrameAssetGenerator:
 
         ns = shape.lower()
 
-        # 1. Draw lens tint (subtle optical glass effect)
-        tint = fc_rgb + (12,)   # very translucent tint matching frame color
+        # 1. Draw lens tint (darker tinted lenses for Sunglasses vs subtle anti-glare tint)
+        is_sunglasses = "sun" in (category or "").lower()
+        if is_sunglasses:
+            tint = (20, 24, 30, 155)
+        else:
+            tint = fc_rgb + (12,)   # very translucent tint matching frame color
         _fill_lens_region(img, ns, tint)
 
         # 2. Draw the frame outline
@@ -416,9 +421,9 @@ class FrameAssetGenerator:
         return img
 
     def generate_bytes(self, shape: str, color: str = "#111827",
-                       material: str = "Acetate") -> bytes:
+                       material: str = "Acetate", category: str = "Normal Glasses") -> bytes:
         """Return PNG bytes of the generated frame."""
-        img = self.generate(shape, color, material)
+        img = self.generate(shape, color, material, category=category)
         buf = io.BytesIO()
         img.save(buf, format="PNG", optimize=True)
         return buf.getvalue()

@@ -23,7 +23,7 @@ import {
 import { getAnalysis, deleteAnalysis, toggleFavorite } from "@/lib/api";
 import { useSession } from "@/hooks/useSession";
 import { CustomerAppearanceProfile, RecommendationItem } from "@/types";
-import { getFrameSvgDataUri, getColorHex } from "@/lib/frameSvg";
+import { resolveFrameImageSrc } from "@/lib/frameSvg";
 
 export default function AnalysisResultPage() {
   const params = useParams();
@@ -33,7 +33,13 @@ export default function AnalysisResultPage() {
 
   const [loading, setLoading] = useState(!activeProfile);
   const [profile, setProfile] = useState<CustomerAppearanceProfile | null>(activeProfile);
-  const [recommendations, setRecommendations] = useState<RecommendationItem[]>(activeRecommendations);
+  const [normalRecs, setNormalRecs] = useState<RecommendationItem[]>(
+    (activeRecommendations || []).filter((r) => !(r.category || "Normal Glasses").toLowerCase().includes("sun"))
+  );
+  const [sunglassesRecs, setSunglassesRecs] = useState<RecommendationItem[]>(
+    (activeRecommendations || []).filter((r) => (r.category || "Normal Glasses").toLowerCase().includes("sun"))
+  );
+  const [activeCategory, setActiveCategory] = useState<"Normal Glasses" | "Sunglasses">("Normal Glasses");
   const [favoriteIds, setFavoriteIds] = useState<Record<string, boolean>>({});
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteSuccess, setDeleteSuccess] = useState(false);
@@ -42,23 +48,33 @@ export default function AnalysisResultPage() {
   useEffect(() => {
     if (!analysisId) return;
 
-    // If profile already in memory and matches current URL id, skip fetching
-    if (activeProfile && profile?.analysisId === analysisId) {
-      setLoading(false);
-      return;
-    }
-
     async function fetchAnalysis() {
       try {
-        setLoading(true);
+        if (!activeProfile || profile?.analysisId !== analysisId) {
+          setLoading(true);
+        }
         const data = await getAnalysis(analysisId);
         if (data) {
           setProfile(data.appearanceProfile || data);
-          setRecommendations(data.topRecommendations || []);
+          const fallbackAll: RecommendationItem[] = data.topRecommendations || [];
+          const nRecs: RecommendationItem[] = Array.isArray(data.normalGlassesRecommendations)
+            ? data.normalGlassesRecommendations
+            : fallbackAll.filter((r) => !(r.category || "Normal Glasses").toLowerCase().includes("sun"));
+          const sRecs: RecommendationItem[] = Array.isArray(data.sunglassesRecommendations)
+            ? data.sunglassesRecommendations
+            : fallbackAll.filter((r) => (r.category || "Normal Glasses").toLowerCase().includes("sun"));
+          setNormalRecs(nRecs);
+          setSunglassesRecs(sRecs);
+          const prefCat = String(data.customerPreferences?.category || "");
+          if (prefCat.toLowerCase().includes("sun")) {
+            setActiveCategory("Sunglasses");
+          }
         }
       } catch (err: any) {
         console.error("Failed to load analysis:", err);
-        setError("Unable to retrieve this analysis record. It may have expired or been deleted.");
+        if (!activeProfile) {
+          setError("Unable to retrieve this analysis record. It may have expired or been deleted.");
+        }
       } finally {
         setLoading(false);
       }
@@ -110,6 +126,7 @@ export default function AnalysisResultPage() {
     );
   }
 
+  const recommendations = activeCategory === "Sunglasses" ? sunglassesRecs : normalRecs;
   const bestMatch = recommendations[0];
   const otherMatches = recommendations.slice(1, 4);
 
@@ -337,13 +354,72 @@ export default function AnalysisResultPage() {
         </div>
       </section>
 
+      {/* 1.5 CATEGORY SWITCHER: NORMAL GLASSES VS SUNGLASSES (SAME ANALYSIS) */}
+      <section className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-luxury-border/60 pb-4">
+          <div className="space-y-1">
+            <h3 className="font-serif text-2xl font-bold text-white">
+              Choose Eyewear Category
+            </h3>
+            <p className="text-xs text-slate-400">
+              Switch between Normal Glasses and Sunglasses using your completed face analysis — no need to re-upload your photo.
+            </p>
+          </div>
+          <div className="inline-flex rounded-2xl border border-luxury-border bg-luxury-card/80 p-1.5 gap-1.5 w-fit">
+            <button
+              type="button"
+              onClick={() => setActiveCategory("Normal Glasses")}
+              className={`flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold transition-all ${
+                activeCategory === "Normal Glasses"
+                  ? "gold-gradient-btn shadow-md shadow-luxury-accent/20"
+                  : "text-slate-300 hover:text-white hover:bg-luxury-dark/60"
+              }`}
+            >
+              <Glasses className="h-4 w-4" />
+              Normal Glasses
+              <span className="px-2 py-0.5 rounded-full bg-black/25 text-[10px]">
+                {normalRecs.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCategory("Sunglasses")}
+              className={`flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold transition-all ${
+                activeCategory === "Sunglasses"
+                  ? "bg-amber-400 text-slate-950 shadow-md shadow-amber-400/20"
+                  : "text-slate-300 hover:text-white hover:bg-luxury-dark/60"
+              }`}
+            >
+              <Sparkles className="h-4 w-4" />
+              Sunglasses
+              <span className="px-2 py-0.5 rounded-full bg-black/20 text-[10px]">
+                {sunglassesRecs.length}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {!bestMatch && (
+          <div className="glass-panel rounded-2xl border border-luxury-border p-10 text-center space-y-3">
+            <Glasses className="h-10 w-10 text-slate-500 mx-auto" />
+            <h4 className="font-serif text-xl font-bold text-white">
+              No {activeCategory} Available Yet
+            </h4>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              No active products are currently listed in the <strong>{activeCategory}</strong> category. Add products in the Admin Dashboard under{" "}
+              <strong>{activeCategory} Management</strong> or switch categories above.
+            </p>
+          </div>
+        )}
+      </section>
+
       {/* 2. BEST MATCH SPOTLIGHT */}
       {bestMatch && (
         <section className="space-y-6">
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-luxury-accent animate-ping" />
             <span className="text-xs uppercase tracking-widest text-luxury-accent font-bold">
-              Master Optical Recommendation
+              Master {activeCategory} Recommendation
             </span>
           </div>
 
@@ -351,27 +427,35 @@ export default function AnalysisResultPage() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
               {/* Left Column: Frame Graphic & Metadata */}
               <div className="lg:col-span-5 flex flex-col items-center text-center space-y-6">
-                <div className="w-full aspect-[16/10] bg-luxury-dark/80 rounded-2xl flex items-center justify-center p-8 border border-luxury-border/60 shadow-inner">
+                <div className="w-full aspect-[16/10] bg-luxury-dark/80 rounded-2xl flex items-center justify-center p-6 border border-luxury-border/60 shadow-inner overflow-hidden">
                   <img
-                    src={getFrameSvgDataUri(bestMatch.shape || "Wayfarer", getColorHex(bestMatch.color || "Tortoise"))}
+                    src={resolveFrameImageSrc(bestMatch.image_url, bestMatch.shape || "Wayfarer", bestMatch.color || "Tortoise")}
                     alt={bestMatch.frameName}
-                    className="w-full max-w-[280px] h-auto drop-shadow-2xl"
+                    className="max-h-full max-w-full object-contain drop-shadow-2xl"
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <span className="text-xs uppercase tracking-widest text-slate-400 font-medium">
-                    {bestMatch.brand}
-                  </span>
+                  {bestMatch.brand && (
+                    <span className="text-xs uppercase tracking-widest text-slate-400 font-medium">
+                      {bestMatch.brand}
+                    </span>
+                  )}
                   <h3 className="font-serif text-2xl sm:text-3xl font-bold text-white">
                     {bestMatch.frameName}
                   </h3>
-                  <div className="flex items-center justify-center gap-3 text-xs text-slate-300 pt-1">
-                    <span>{bestMatch.shape}</span>
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-300 pt-1">
+                    <span>{bestMatch.category || "Normal Glasses"}</span>
+                    <span>•</span>
+                    <span>Frame Shape: {bestMatch.shape}</span>
                     <span>•</span>
                     <span>{bestMatch.color}</span>
-                    <span>•</span>
-                    <span className="text-luxury-accent font-semibold">${bestMatch.price || 195}</span>
+                    {bestMatch.price !== null && bestMatch.price !== undefined && (
+                      <>
+                        <span>•</span>
+                        <span className="text-luxury-accent font-semibold">${Number(bestMatch.price).toFixed(2)}</span>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -482,6 +566,9 @@ export default function AnalysisResultPage() {
                   <p className="text-sm text-slate-200 leading-relaxed font-light">
                     "{bestMatch.explanation}"
                   </p>
+                  <p className="text-[11px] text-slate-400 pt-1">
+                    Note: Suitability scores reflect estimated visual compatibility from facial landmarks and available product specifications, not a guaranteed physical fit.
+                  </p>
                 </div>
               </div>
             </div>
@@ -519,24 +606,28 @@ export default function AnalysisResultPage() {
                   </div>
 
                   {/* Frame Image */}
-                  <div className="w-full aspect-[16/10] bg-luxury-dark/60 rounded-xl flex items-center justify-center p-6 border border-luxury-border/40">
+                  <div className="w-full aspect-[16/10] bg-luxury-dark/60 rounded-xl flex items-center justify-center p-4 border border-luxury-border/40 overflow-hidden">
                     <img
-                      src={getFrameSvgDataUri(item.shape || "Round", getColorHex(item.color || "Black"))}
+                      src={resolveFrameImageSrc(item.image_url, item.shape || "Round", item.color || "Black")}
                       alt={item.frameName}
-                      className="w-full max-w-[200px] h-auto drop-shadow-lg group-hover:scale-105 transition-transform duration-200"
+                      className="max-h-full max-w-full object-contain drop-shadow-lg group-hover:scale-105 transition-transform duration-200"
                     />
                   </div>
 
                   {/* Details */}
                   <div className="space-y-1">
-                    <span className="text-[11px] uppercase tracking-wider text-slate-400">
-                      {item.brand}
-                    </span>
+                    {item.brand && (
+                      <span className="text-[11px] uppercase tracking-wider text-slate-400">
+                        {item.brand}
+                      </span>
+                    )}
                     <h4 className="font-serif text-lg font-bold text-white">
                       {item.frameName}
                     </h4>
                     <p className="text-xs text-slate-300">
-                      {item.shape} • {item.color} • ${item.price || 180}
+                      {item.category || "Normal Glasses"} • {item.shape}
+                      {" "}• {item.color}
+                      {item.price !== null && item.price !== undefined ? ` • $${Number(item.price).toFixed(2)}` : ""}
                     </p>
                   </div>
 

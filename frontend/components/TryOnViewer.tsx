@@ -41,8 +41,9 @@ export function TryOnViewer({
 
       frameImg.src = frameOverlayUrl;
       frameImg.onload = () => {
+        const aspect = frameImg.naturalHeight / Math.max(1, frameImg.naturalWidth);
         const fw = (canvas.width * 0.5) * scale;
-        const fh = fw * 0.4;
+        const fh = fw * (aspect > 0.08 && aspect < 1.2 ? aspect : 220 / 600);
         const cx = canvas.width / 2 + offsetX;
         const cy = canvas.height * 0.42 + offsetY;
 

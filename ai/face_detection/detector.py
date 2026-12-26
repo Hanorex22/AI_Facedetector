@@ -129,7 +129,7 @@ class ModularFaceDetector(BaseFaceDetector):
                             eye_mid_x = (re.x + le.x) / 2.0
                             yaw = float((nose.x - eye_mid_x) * 90.0)
 
-                    if bbox_data.width < 0.15 or bbox_data.height < 0.15:
+                    if bbox_data.width < 0.14 or bbox_data.height < 0.14:
                         return FaceDetectionResult(
                             face_detected=True,
                             face_count=1,
@@ -137,7 +137,18 @@ class ModularFaceDetector(BaseFaceDetector):
                             bbox=bbox,
                             center=center,
                             rotation={"yaw": yaw, "pitch": pitch, "roll": roll},
-                            error_message="Face is too small in the frame. Please move closer to the camera."
+                            error_message="Face is too far from the camera. Please move closer so your face fills the guide."
+                        )
+
+                    if bbox_data.width > 0.88 or bbox_data.height > 0.92:
+                        return FaceDetectionResult(
+                            face_detected=True,
+                            face_count=1,
+                            confidence=score,
+                            bbox=bbox,
+                            center=center,
+                            rotation={"yaw": yaw, "pitch": pitch, "roll": roll},
+                            error_message="Face is too close to the camera. Please step back slightly so your full face is visible."
                         )
 
                     if abs(roll) > 25.0 or abs(yaw) > 30.0:
@@ -172,13 +183,19 @@ class ModularFaceDetector(BaseFaceDetector):
                 fx, fy, fw, fh = faces[0]
                 norm_bbox = (float(fx / w), float(fy / h), float(fw / w), float(fh / h))
                 norm_center = (float((fx + fw / 2.0) / w), float((fy + fh / 2.0) / h))
+                dist_err = None
+                if norm_bbox[2] < 0.14 or norm_bbox[3] < 0.14:
+                    dist_err = "Face is too far from the camera. Please move closer."
+                elif norm_bbox[2] > 0.88 or norm_bbox[3] > 0.92:
+                    dist_err = "Face is too close to the camera. Please step back slightly."
                 return FaceDetectionResult(
                     face_detected=True,
                     face_count=1,
                     confidence=0.88,
                     bbox=norm_bbox,
                     center=norm_center,
-                    rotation={"yaw": 0.0, "pitch": 0.0, "roll": 0.0}
+                    rotation={"yaw": 0.0, "pitch": 0.0, "roll": 0.0},
+                    error_message=dist_err
                 )
 
 
@@ -193,9 +210,12 @@ class ModularFaceDetector(BaseFaceDetector):
                 mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
                 contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 if contours:
-                    # Find largest contour near center
+                    # Find largest bounded skin region (exclude full-frame uniform wall)
                     img_area = w * h
-                    valid_contours = [c for c in contours if cv2.contourArea(c) > img_area * 0.05]
+                    valid_contours = [
+                        c for c in contours
+                        if (img_area * 0.05) < cv2.contourArea(c) < (img_area * 0.85)
+                    ]
                     if valid_contours:
                         largest = max(valid_contours, key=cv2.contourArea)
                         rx, ry, rw, rh = cv2.boundingRect(largest)
@@ -204,21 +224,54 @@ class ModularFaceDetector(BaseFaceDetector):
                         return FaceDetectionResult(
                             face_detected=True,
                             face_count=1,
-                            confidence=0.84,
+                            confidence=0.82,
                             bbox=norm_bbox,
                             center=norm_center,
                             rotation={"yaw": 0.0, "pitch": 0.0, "roll": 0.0}
                         )
+
+            # Secondary fallback for synthetic/monochrome portrait silhouettes
+            # (e.g. uniform background with a centered face-proportioned foreground oval)
+            border = max(4, min(h, w) // 16)
+            border_px = np.concatenate([
+                image[:border, :, :].reshape(-1, 3),
+                image[-border:, :, :].reshape(-1, 3),
+                image[:, :border, :].reshape(-1, 3),
+                image[:, -border:, :].reshape(-1, 3),
+            ], axis=0).astype(np.float32)
+            bg_med = np.median(border_px, axis=0)
+            diff = np.linalg.norm(image.astype(np.float32) - bg_med, axis=2)
+            fg_mask = (diff > 15.0).astype(np.uint8) * 255
+            fg_cnts, _ = cv2.findContours(fg_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if fg_cnts:
+                img_area = w * h
+                centered = []
+                for c in fg_cnts:
+                    area = cv2.contourArea(c)
+                    if (img_area * 0.08) < area < (img_area * 0.72):
+                        rx, ry, rw, rh = cv2.boundingRect(c)
+                        cx_n, cy_n = (rx + rw / 2.0) / w, (ry + rh / 2.0) / h
+                        aspect = rh / max(1.0, float(rw))
+                        if 0.25 <= cx_n <= 0.75 and 0.20 <= cy_n <= 0.80 and 0.7 <= aspect <= 2.2:
+                            centered.append((area, rx, ry, rw, rh))
+                if centered:
+                    _, rx, ry, rw, rh = max(centered, key=lambda t: t[0])
+                    return FaceDetectionResult(
+                        face_detected=True,
+                        face_count=1,
+                        confidence=0.78,
+                        bbox=(float(rx / w), float(ry / h), float(rw / w), float(rh / h)),
+                        center=(float((rx + rw / 2.0) / w), float((ry + rh / 2.0) / h)),
+                        rotation={"yaw": 0.0, "pitch": 0.0, "roll": 0.0}
+                    )
         except Exception:
             pass
 
-        # Standard portrait framed fallback
+        # No face detected — guide user to recapture instead of guessing
         return FaceDetectionResult(
-            face_detected=True,
-            face_count=1,
-            confidence=0.78,
-            bbox=(0.2, 0.15, 0.6, 0.7),
-            center=(0.5, 0.5),
-            rotation={"yaw": 0.0, "pitch": 0.0, "roll": 0.0}
+            face_detected=False,
+            face_count=0,
+            confidence=0.0,
+            error_message="No clear face detected. Please ensure your face is well-lit, centered, and unobstructed."
         )
 

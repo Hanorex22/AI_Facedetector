@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 from backend.app.core.database import engine, Base, AsyncSessionLocal
 from backend.app.models.brand import Brand
@@ -20,6 +20,16 @@ async def init_database():
     print("Connecting to database and creating tables...")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Safe additive schema migration for existing SQLite/SQL databases
+        try:
+            res = await conn.execute(text("PRAGMA table_info(frames)"))
+            cols = {row[1] for row in res.fetchall()}
+            if "category" not in cols:
+                await conn.execute(
+                    text("ALTER TABLE frames ADD COLUMN category VARCHAR(50) NOT NULL DEFAULT 'Normal Glasses'")
+                )
+        except Exception:
+            pass
     print("Database tables initialized successfully.")
 
     async with AsyncSessionLocal() as db:

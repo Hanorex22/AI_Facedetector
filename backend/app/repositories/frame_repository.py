@@ -8,6 +8,31 @@ from ..schemas.frame import FrameCreate, FrameUpdate, FrameFilter
 from ..core.config import settings
 from storage.storage_service import storage_service
 
+def _normalize_eyewear_category(val: Optional[str]) -> str:
+    v = (val or "").strip().lower()
+    if "sun" in v:
+        return "Sunglasses"
+    return "Normal Glasses"
+
+
+async def _canonicalize_frame_shape(db: AsyncSession, raw_shape: Optional[str]) -> str:
+    """Trim/collapse whitespace and match canonical casing of predefined or saved shapes."""
+    from ai.lens_analysis.analyzer import SUPPORTED_FRAME_SHAPES
+    clean = " ".join((raw_shape or "").strip().split())
+    if not clean:
+        return ""
+    lower = clean.lower()
+    for pre in SUPPORTED_FRAME_SHAPES:
+        if pre.lower() == lower:
+            return pre
+    # Check existing DB shapes for case-insensitive reuse (prevents duplicates)
+    res = await db.execute(select(Frame.shape).distinct())
+    for (existing,) in res.all():
+        if existing and " ".join(existing.strip().split()).lower() == lower:
+            return " ".join(existing.strip().split())
+    return clean
+
+
 class FrameRepository:
     async def get_by_id(self, db: AsyncSession, frame_id: str) -> Optional[Frame]:
         result = await db.execute(select(Frame).where(Frame.id == frame_id))
@@ -22,22 +47,30 @@ class FrameRepository:
     ) -> Tuple[List[Frame], int]:
         from typing import Tuple
         query = select(Frame)
+        count_query = select(func.count(Frame.id))
 
         if filter_params:
+            conditions = []
             if filter_params.shape:
-                query = query.where(Frame.shape.ilike(f"%{filter_params.shape}%"))
+                conditions.append(Frame.shape.ilike(f"%{filter_params.shape}%"))
+            if filter_params.category:
+                conditions.append(Frame.category == _normalize_eyewear_category(filter_params.category))
             if filter_params.color_family:
-                query = query.where(Frame.color_family.ilike(f"%{filter_params.color_family}%"))
+                conditions.append(Frame.color_family.ilike(f"%{filter_params.color_family}%"))
             if filter_params.size:
-                query = query.where(Frame.size.ilike(f"%{filter_params.size}%"))
+                conditions.append(Frame.size.ilike(f"%{filter_params.size}%"))
             if filter_params.brand:
-                query = query.where(Frame.brand.ilike(f"%{filter_params.brand}%"))
+                conditions.append(Frame.brand.ilike(f"%{filter_params.brand}%"))
             if filter_params.style:
-                query = query.where(Frame.style.ilike(f"%{filter_params.style}%"))
+                conditions.append(Frame.style.ilike(f"%{filter_params.style}%"))
             if filter_params.min_price is not None:
-                query = query.where(Frame.price >= filter_params.min_price)
+                conditions.append(Frame.price >= filter_params.min_price)
             if filter_params.max_price is not None:
-                query = query.where(Frame.price <= filter_params.max_price)
+                conditions.append(Frame.price <= filter_params.max_price)
+
+            if conditions:
+                query = query.where(*conditions)
+                count_query = count_query.where(*conditions)
 
             # Sorting
             if filter_params.sort_by == "price_asc":
@@ -51,7 +84,6 @@ class FrameRepository:
                 query = query.order_by(Frame.is_featured.desc(), Frame.name.asc())
 
         # Total count
-        count_query = select(func.count(Frame.id))
         total_result = await db.execute(count_query)
         total = total_result.scalar() or 0
 
@@ -69,7 +101,7 @@ class FrameRepository:
                 "name": f.name,
                 "brand": f.brand or "",
                 "shape": f.shape,
-                "lens_shape": f.lens_shape or f.shape,
+                "category": getattr(f, "category", None) or "Normal Glasses",
                 "color": f.color or "Classic",
                 "color_family": f.color_family or "Classic",
                 "size": f.size,
@@ -116,13 +148,14 @@ class FrameRepository:
     async def create(self, db: AsyncSession, obj_in: FrameCreate) -> Frame:
         data = obj_in.dict()
         brand_val = (data.get("brand") or "").strip()
-        shape_val = (data.get("shape") or "").strip()
-        lens_shape_val = (data.get("lens_shape") or shape_val).strip()
+        shape_val = await _canonicalize_frame_shape(db, data.get("shape"))
+        data["shape"] = shape_val
         if not (data.get("name") or "").strip():
             prefix = f"{brand_val} " if brand_val else ""
-            data["name"] = f"{prefix}{shape_val} ({lens_shape_val} Lens)".strip()
+            data["name"] = f"{prefix}{shape_val} Frame".strip()
         data["brand"] = brand_val
-        data["lens_shape"] = lens_shape_val
+        data["category"] = _normalize_eyewear_category(data.get("category"))
+        data["lens_shape"] = None
         data["color"] = (data.get("color") or "Classic").strip() or "Classic"
         data["color_family"] = (data.get("color_family") or data["color"]).strip() or "Classic"
 
@@ -139,6 +172,10 @@ class FrameRepository:
         if not db_obj:
             return None
         update_data = obj_in.dict(exclude_unset=True)
+        if "category" in update_data:
+            update_data["category"] = _normalize_eyewear_category(update_data.get("category"))
+        if "shape" in update_data and update_data.get("shape") is not None:
+            update_data["shape"] = await _canonicalize_frame_shape(db, update_data.get("shape"))
         old_images = {db_obj.image_url, db_obj.additional_image_1, db_obj.additional_image_2}
         for field, value in update_data.items():
             setattr(db_obj, field, value)
@@ -150,6 +187,14 @@ class FrameRepository:
         # Safely clean up any replaced uploaded images no longer referenced
         for removed_uri in (old_images - new_images):
             await self._safe_delete_unreferenced_image(db, removed_uri, frame_id)
+        # Invalidate cached generated try-on PNG & metadata if shape/color/material/image changed
+        for ext in (".png", ".meta", ".anchors.json"):
+            cached_file = os.path.join(settings.STORAGE_DIR, "frames", f"{frame_id}{ext}")
+            if os.path.exists(cached_file):
+                try:
+                    os.remove(cached_file)
+                except Exception:
+                    pass
         return db_obj
 
     async def delete(self, db: AsyncSession, frame_id: str) -> bool:
@@ -161,13 +206,14 @@ class FrameRepository:
         await db.commit()
         for uri in uris_to_check:
             await self._safe_delete_unreferenced_image(db, uri, frame_id)
-        # Remove cached generated PNG if present
-        cached_png = os.path.join(settings.STORAGE_DIR, "frames", f"{frame_id}.png")
-        if os.path.exists(cached_png):
-            try:
-                os.remove(cached_png)
-            except Exception:
-                pass
+        # Remove cached generated PNG & metadata if present
+        for ext in (".png", ".meta", ".anchors.json"):
+            cached_file = os.path.join(settings.STORAGE_DIR, "frames", f"{frame_id}{ext}")
+            if os.path.exists(cached_file):
+                try:
+                    os.remove(cached_file)
+                except Exception:
+                    pass
         return True
 
 frame_repo = FrameRepository()

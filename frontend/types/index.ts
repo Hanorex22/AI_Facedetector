@@ -127,8 +127,9 @@ export interface RecommendationItem {
   matchScore: number;
   breakdown: RecommendationBreakdown;
   explanation: string;
-  price?: number;
+  price?: number | null;
   shape?: string;
+  category?: string;
   color?: string;
   size?: string;
   style?: string;
@@ -141,7 +142,7 @@ export interface Frame {
   name: string;
   brand?: string;
   shape: string;
-  lens_shape?: string;
+  category?: string;
   color: string;
   color_family: string;
   size: string;
@@ -165,5 +166,7 @@ export interface AnalysisResponseData {
   imagePath?: string;
   profile: CustomerAppearanceProfile;
   topRecommendations: RecommendationItem[];
+  normalGlassesRecommendations?: RecommendationItem[];
+  sunglassesRecommendations?: RecommendationItem[];
   errorMessage?: string;
 }

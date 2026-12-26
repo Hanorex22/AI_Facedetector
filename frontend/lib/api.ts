@@ -6,7 +6,13 @@ export async function analyzeFace(
   file: File | null,
   base64Image: string | null,
   sessionId: string,
-  preferences?: Record<string, any>
+  preferences?: Record<string, any>,
+  additionalViews?: {
+    leftFile?: File | null;
+    leftBase64?: string | null;
+    rightFile?: File | null;
+    rightBase64?: string | null;
+  }
 ): Promise<AnalysisResponseData> {
   const formData = new FormData();
   formData.append("session_id", sessionId);
@@ -14,6 +20,16 @@ export async function analyzeFace(
     formData.append("file", file);
   } else if (base64Image) {
     formData.append("image_base64", base64Image);
+  }
+  if (additionalViews?.leftFile) {
+    formData.append("left_file", additionalViews.leftFile);
+  } else if (additionalViews?.leftBase64) {
+    formData.append("left_image_base64", additionalViews.leftBase64);
+  }
+  if (additionalViews?.rightFile) {
+    formData.append("right_file", additionalViews.rightFile);
+  } else if (additionalViews?.rightBase64) {
+    formData.append("right_image_base64", additionalViews.rightBase64);
   }
   if (preferences) {
     formData.append("preferences", JSON.stringify(preferences));
@@ -207,9 +223,12 @@ export async function updateAdminRules(weights: Record<string, number>): Promise
   return res.json();
 }
 
-export async function adminUploadLensImage(file: File): Promise<{ url: string }> {
+export async function adminUploadLensImage(file: File, category?: string): Promise<{ url: string }> {
   const formData = new FormData();
   formData.append("file", file);
+  if (category) {
+    formData.append("category", category);
+  }
   const res = await fetch(`${API_BASE}/admin/upload-image`, {
     method: "POST",
     headers: getAdminAuthHeaders(),
@@ -217,6 +236,63 @@ export async function adminUploadLensImage(file: File): Promise<{ url: string }>
   });
   const data = await res.json().catch(() => ({ detail: "Image upload failed" }));
   if (!res.ok) throw new Error(data.detail || "Failed to upload image.");
+  return data;
+}
+
+export async function adminAnalyzeLensImages(
+  files: File[],
+  frameShape?: string,
+  brand?: string
+): Promise<any> {
+  const formData = new FormData();
+  files.slice(0, 3).forEach((f) => formData.append("files", f));
+  if (frameShape) formData.append("frame_shape", frameShape);
+  if (brand) formData.append("brand", brand);
+  const res = await fetch(`${API_BASE}/admin/analyze-lens-image`, {
+    method: "POST",
+    headers: getAdminAuthHeaders(),
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({ detail: "AI image analysis failed" }));
+  if (!res.ok) throw new Error(data.detail || "Failed to analyze lens image.");
+  return data;
+}
+
+export async function adminVerifyLens(params: {
+  files: File[];
+  existingImageUrl?: string;
+  frameId?: string | null;
+  shape: string;
+  brand: string;
+  name: string;
+  color: string;
+  size: string;
+  material: string;
+  style: string;
+  price: string;
+  description: string;
+}): Promise<any> {
+  const formData = new FormData();
+  params.files.slice(0, 3).forEach((f) => formData.append("files", f));
+  if (params.existingImageUrl) formData.append("existing_image_url", params.existingImageUrl);
+  if (params.frameId) formData.append("frame_id", params.frameId);
+  formData.append("shape", params.shape);
+  formData.append("brand", params.brand);
+  formData.append("name", params.name);
+  formData.append("color", params.color);
+  formData.append("size", params.size);
+  formData.append("material", params.material);
+  formData.append("style", params.style);
+  if (params.price !== "") formData.append("price", params.price);
+  formData.append("description", params.description);
+
+  const res = await fetch(`${API_BASE}/admin/verify-lens`, {
+    method: "POST",
+    headers: getAdminAuthHeaders(),
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({ detail: "AI verification failed" }));
+  if (!res.ok) throw new Error(data.detail || "Failed to verify lens product.");
   return data;
 }
 
@@ -262,4 +338,40 @@ export function getFrameAssetUrl(frameId: string): string {
     return `/api/v1/frames/${frameId}/asset`;
   }
   return `${API_BASE}/frames/${frameId}/asset`;
+}
+
+export interface FrameTryOnAnchors {
+  leftLensX: number;
+  leftLensY: number;
+  rightLensX: number;
+  rightLensY: number;
+  bridgeX: number;
+  bridgeY: number;
+  leftHingeX: number;
+  leftHingeY: number;
+  rightHingeX: number;
+  rightHingeY: number;
+  templeColorHex: string;
+  templeThicknessNorm: number;
+  hasBakedTemples: boolean;
+  lensCenterDistNorm: number;
+  eyeLineYNorm: number;
+  bridgeYNorm: number;
+  aspectRatio: number;
+}
+
+export async function getFrameAssetMeta(
+  frameId: string,
+  cacheKey?: string
+): Promise<{ frameId: string; category: string; anchors: Partial<FrameTryOnAnchors> }> {
+  const base =
+    typeof window !== "undefined" && window.location.port === "3000"
+      ? `/api/v1/frames/${frameId}/asset-meta`
+      : `${API_BASE}/frames/${frameId}/asset-meta`;
+  const url = cacheKey ? `${base}?v=${encodeURIComponent(cacheKey)}` : base;
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error("Unable to load frame alignment metadata.");
+  }
+  return res.json();
 }

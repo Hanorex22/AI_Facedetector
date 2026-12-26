@@ -7,6 +7,7 @@ class FrameBase(BaseModel):
     brand: Optional[str] = Field("", example="Ray-Ban")
     brand_id: Optional[str] = None
     shape: str = Field(..., example="Wayfarer")
+    category: str = Field("Normal Glasses", example="Normal Glasses")
     lens_shape: Optional[str] = Field(None, example="Square")
     color: Optional[str] = Field("Classic", example="Havana Tortoise")
     color_family: Optional[str] = Field("Classic", example="Tortoise")
@@ -33,6 +34,7 @@ class FrameUpdate(BaseModel):
     name: Optional[str] = None
     brand: Optional[str] = None
     shape: Optional[str] = None
+    category: Optional[str] = None
     lens_shape: Optional[str] = None
     color: Optional[str] = None
     color_family: Optional[str] = None
@@ -60,6 +62,7 @@ class FrameResponse(FrameBase):
 
 class FrameFilter(BaseModel):
     shape: Optional[str] = None
+    category: Optional[str] = None
     color_family: Optional[str] = None
     size: Optional[str] = None
     brand: Optional[str] = None

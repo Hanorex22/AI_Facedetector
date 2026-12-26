@@ -30,6 +30,7 @@ export default function FramesCatalogPage() {
 
   // Filter & Search states
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState<string>("");
   const [selectedShape, setSelectedShape] = useState<string>("");
   const [selectedColor, setSelectedColor] = useState<string>("");
   const [selectedSize, setSelectedSize] = useState<string>("");
@@ -57,6 +58,7 @@ export default function FramesCatalogPage() {
           sort_by: sortBy,
           limit: 50,
         };
+        if (selectedCategory) params.category = selectedCategory;
         if (selectedShape) params.shape = selectedShape;
         if (selectedColor) params.color_family = selectedColor;
         if (selectedSize) params.size = selectedSize;
@@ -73,7 +75,7 @@ export default function FramesCatalogPage() {
       }
     }
     fetchFilteredFrames();
-  }, [selectedShape, selectedColor, selectedSize, selectedBrand, selectedStyle, sortBy]);
+  }, [selectedCategory, selectedShape, selectedColor, selectedSize, selectedBrand, selectedStyle, sortBy]);
 
   const handleToggleFav = async (frameId: string) => {
     try {
@@ -83,6 +85,7 @@ export default function FramesCatalogPage() {
   };
 
   const clearFilters = () => {
+    setSelectedCategory("");
     setSelectedShape("");
     setSelectedColor("");
     setSelectedSize("");
@@ -99,7 +102,6 @@ export default function FramesCatalogPage() {
       f.name.toLowerCase().includes(q) ||
       (f.brand || "").toLowerCase().includes(q) ||
       f.shape.toLowerCase().includes(q) ||
-      (f.lens_shape || "").toLowerCase().includes(q) ||
       f.color.toLowerCase().includes(q)
     );
   });
@@ -138,6 +140,27 @@ export default function FramesCatalogPage() {
 
       {/* Search and Filters Bar */}
       <div className="glass-panel rounded-2xl p-6 border border-luxury-border space-y-4">
+        {/* Category Separation Tabs */}
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { label: "All Eyewear", value: "" },
+            { label: "Normal Glasses", value: "Normal Glasses" },
+            { label: "Sunglasses", value: "Sunglasses" },
+          ].map((cat) => (
+            <button
+              key={cat.label}
+              onClick={() => setSelectedCategory(cat.value)}
+              className={`rounded-full px-4 py-1.5 text-xs font-semibold border transition-all ${
+                selectedCategory === cat.value
+                  ? "gold-gradient-btn border-luxury-accent shadow-sm"
+                  : "border-luxury-border bg-luxury-card text-slate-300 hover:text-white"
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
+
         {/* Top Controls: Search & Sort */}
         <div className="flex flex-col md:flex-row items-center gap-4">
           <div className="relative flex-1 w-full">
@@ -166,7 +189,7 @@ export default function FramesCatalogPage() {
               <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
             </div>
 
-            {(selectedShape || selectedColor || selectedSize || selectedBrand || selectedStyle || searchQuery) && (
+            {(selectedCategory || selectedShape || selectedColor || selectedSize || selectedBrand || selectedStyle || searchQuery) && (
               <button
                 onClick={clearFilters}
                 className="text-xs text-luxury-accent hover:underline whitespace-nowrap px-2"
@@ -313,8 +336,7 @@ export default function FramesCatalogPage() {
                       {frame.name}
                     </h3>
                     <p className="text-xs text-slate-300">
-                      {frame.shape}
-                      {frame.lens_shape && frame.lens_shape !== frame.shape ? ` (${frame.lens_shape} Lens)` : ""}
+                      {frame.category || "Normal Glasses"} • {frame.shape}
                       {frame.color ? ` • ${frame.color}` : ""}
                       {frame.price !== null && frame.price !== undefined ? (
                         <>

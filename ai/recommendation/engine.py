@@ -51,7 +51,6 @@ class FrameRecommendationEngine:
         recommended_size = profile.get("frameSize", {}).get("category", "MEDIUM").upper()
 
         frame_shape = frame.get("shape", "Rectangle")
-        lens_shape = frame.get("lens_shape") or frame_shape
         frame_color = frame.get("color") or "Classic"
         frame_color_fam = frame.get("color_family") or frame_color
         frame_size = (frame.get("size") or "Medium").upper()
@@ -59,43 +58,42 @@ class FrameRecommendationEngine:
         frame_material = frame.get("material") or "Acetate"
         compatibility = frame.get("compatibility") or {}
 
-        # 1. Face Shape Compatibility (0 - 100) — evaluates both frame shape and lens shape
+        # 1. Face Shape Compatibility (0 - 100) — evaluated strictly from approved Frame Shape
         shape_rules = FACE_SHAPE_RULES.get(face_shape, FACE_SHAPE_RULES["OVAL"])
 
         def _score_shape_token(token: str) -> int:
-            if any(p.lower() in token.lower() for p in shape_rules["preferred"]):
+            norm = token.lower().replace("-", " ")
+            if any(p.lower().replace("-", " ") in norm for p in shape_rules["preferred"]):
                 return 96
-            if any(a.lower() in token.lower() for a in shape_rules.get("acceptable", [])):
+            if any(a.lower().replace("-", " ") in norm for a in shape_rules.get("acceptable", [])):
                 return 84
-            if any(av.lower() in token.lower() for av in shape_rules.get("avoid", [])):
+            if any(av.lower().replace("-", " ") in norm for av in shape_rules.get("avoid", [])):
                 return 58
             return 78
 
-        frame_shape_score = _score_shape_token(frame_shape)
-        if lens_shape.lower() != frame_shape.lower():
-            lens_shape_score = _score_shape_token(lens_shape)
-            score_shape = int(round(0.6 * frame_shape_score + 0.4 * lens_shape_score))
-        else:
-            score_shape = frame_shape_score
+        score_shape = _score_shape_token(frame_shape)
 
         # 2. Facial Proportion & Landmark Alignment Compatibility (0 - 100)
-        # Deep frames/lenses balance elongated faces; slim frames balance shorter faces
+        # Deep frames balance elongated faces; slim frames balance shorter faces
         elongation = profile.get("faceShape", {}).get("measurements", {}).get("elongationRatio", 1.35)
         eye_symmetry = profile.get("eye", {}).get("symmetryScore", 0.95)
         if elongation > 1.45:
-            # Long face -> needs deeper frame/lens (Wayfarer, Aviator, Square, Round)
-            deep_match = any(s in frame_shape or s in lens_shape for s in ["Wayfarer", "Aviator", "Square", "Round"])
+            deep_match = any(s in frame_shape for s in ["Wayfarer", "Aviator", "Square", "Round", "Octagonal"])
             score_proportion = 94 if deep_match else 80
         elif elongation < 1.18:
-            # Short / round face -> needs wider, narrower frame/lens (Rectangle, Geometric, Wayfarer)
-            wide_match = any(s in frame_shape or s in lens_shape for s in ["Rectangle", "Geometric", "Wayfarer", "Browline"])
+            wide_match = any(s in frame_shape for s in ["Rectangle", "Geometric", "Hexagonal", "Wayfarer", "Browline", "Cat-Eye", "Cat Eye"])
             score_proportion = 94 if wide_match else 78
         else:
             score_proportion = 92
 
-        # Factor in actual frame dimensions if provided in compatibility metadata
+        # Factor in actual frame dimensions, visual proportions, and multi-view cues when available
         dims = compatibility.get("dimensions") if isinstance(compatibility, dict) else None
+        vis_props = compatibility.get("visualProportions") if isinstance(compatibility, dict) else None
         est_lens_width_str = str(profile.get("frameSize", {}).get("estimatedLensWidth", ""))
+        est_bridge_str = str(profile.get("frameSize", {}).get("estimatedBridgeWidth", ""))
+        eye_spacing = profile.get("eye", {}).get("spacingCategory", "BALANCED").upper()
+        multi_view = profile.get("multiView", {})
+
         if isinstance(dims, dict) and dims.get("lensWidthMm") and est_lens_width_str:
             try:
                 target_w = float(est_lens_width_str.replace("mm", "").split("-")[0].strip())
@@ -106,6 +104,40 @@ class FrameRecommendationEngine:
                     score_proportion = max(60, score_proportion - 6)
             except (ValueError, TypeError):
                 pass
+        if isinstance(dims, dict) and dims.get("bridgeWidthMm") and est_bridge_str:
+            try:
+                target_b = float(est_bridge_str.replace("mm", "").split("-")[0].strip())
+                if abs(float(dims["bridgeWidthMm"]) - target_b) <= 1.5:
+                    score_proportion = min(100, score_proportion + 2)
+            except (ValueError, TypeError):
+                pass
+        if isinstance(dims, dict) and dims.get("templeLengthMm") and multi_view.get("templeReachCategory"):
+            try:
+                t_len = float(dims["templeLengthMm"])
+                t_cat = multi_view["templeReachCategory"]
+                if (t_cat == "Long" and t_len >= 145) or (t_cat == "Short" and t_len <= 140) or (t_cat == "Standard" and 138 <= t_len <= 146):
+                    score_proportion = min(100, score_proportion + 2)
+            except (ValueError, TypeError):
+                pass
+
+        # Use AI-extracted visual proportions (image-based ratio) if physical mm dims are absent
+        if isinstance(vis_props, dict) and vis_props.get("frameAspectRatio"):
+            try:
+                frame_ar = float(vis_props["frameAspectRatio"])
+                if elongation > 1.45 and frame_ar < 2.6:
+                    score_proportion = min(100, score_proportion + 2)
+                elif elongation < 1.18 and frame_ar >= 2.6:
+                    score_proportion = min(100, score_proportion + 2)
+            except (ValueError, TypeError):
+                pass
+
+        # Eye spacing vs rim/bridge alignment
+        rim_type = (compatibility.get("rimType") if isinstance(compatibility, dict) else None) or ""
+        if eye_spacing == "CLOSE_SET" and ("Rimless" in frame_shape or "Rimless" in rim_type or "Oval" in frame_shape):
+            score_proportion = min(100, score_proportion + 2)
+        elif eye_spacing == "WIDE_SET" and ("Wayfarer" in frame_shape or "Square" in frame_shape or "Browline" in frame_shape):
+            score_proportion = min(100, score_proportion + 2)
+
         if eye_symmetry >= 0.92:
             score_proportion = min(100, score_proportion + 1)
 
@@ -189,14 +221,10 @@ class FrameRecommendationEngine:
 
         # Deterministic natural explanation (estimated visual suitability)
         shape_reason = shape_rules.get("reasoning", "")
-        lens_note = (
-            f" with a {lens_shape.lower()} lens profile"
-            if lens_shape.lower() != frame_shape.lower()
-            else ""
-        )
+        color_desc = frame_color.lower() if frame_color and frame_color.lower() != "unknown" else "balanced"
         explanation = (
-            f"Your {face_shape.lower()} face shape pairs well with this {frame_shape.lower()} design{lens_note} (estimated visual suitability). "
-            f"{shape_reason} In addition, the {frame_color.lower()} finish complements your {undertone.lower()} undertone and {contrast_level.lower()} facial contrast."
+            f"Your {face_shape.lower()} face shape pairs well with this {frame_shape.lower()} frame design (image-based visual suitability estimate). "
+            f"{shape_reason} In addition, the {color_desc} finish complements your {undertone.lower()} undertone and {contrast_level.lower()} facial contrast."
         )
 
         return FrameRecommendation(

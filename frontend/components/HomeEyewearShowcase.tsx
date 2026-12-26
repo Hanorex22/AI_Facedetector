@@ -95,9 +95,7 @@ export default function HomeEyewearShowcase() {
                     </h3>
                     <div className="text-xs text-slate-300 space-y-0.5">
                       <p>
-                        Frame: <span className="text-white">{frame.shape}</span>
-                        {" • "}
-                        Lens: <span className="text-white">{frame.lens_shape || frame.shape}</span>
+                        {frame.category || "Normal Glasses"} • Frame Shape: <span className="text-white">{frame.shape}</span>
                       </p>
                       {frame.price !== null && frame.price !== undefined && (
                         <p className="text-luxury-accent font-semibold pt-0.5">

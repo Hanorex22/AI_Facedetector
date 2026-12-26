@@ -12,6 +12,7 @@ class Frame(Base):
     brand_id = Column(String(36), ForeignKey("brands.id", ondelete="SET NULL"), nullable=True)
     brand = Column(String(100), nullable=True, default="")
     shape = Column(String(50), nullable=False, index=True) # Frame Shape: Round, Oval, Square, Rectangle, Wayfarer, Aviator, Cat Eye, Browline, Rimless, Geometric
+    category = Column(String(50), nullable=False, default="Normal Glasses", index=True) # Normal Glasses, Sunglasses
     lens_shape = Column(String(50), nullable=True, index=True) # Lens Shape
     color = Column(String(100), nullable=False, default="Classic")
     color_family = Column(String(50), nullable=False, default="Classic", index=True) # Black, Brown, Gold, Silver, Tortoise, Crystal, Blue
