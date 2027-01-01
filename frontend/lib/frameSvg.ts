@@ -105,8 +105,8 @@ export function resolveFrameImageSrc(
       return imageUrl;
     }
     if (imageUrl.startsWith("/storage/")) {
-      if (typeof window !== "undefined" && window.location.port !== "3000") {
-        const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
+      if (typeof window !== "undefined" && window.location.port !== "3000" && window.location.protocol !== "https:") {
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
         const origin = apiBase.replace(/\/api\/v1\/?$/, "");
         return `${origin}${imageUrl}`;
       }

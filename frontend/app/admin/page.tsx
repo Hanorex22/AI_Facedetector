@@ -115,6 +115,11 @@ export default function AdminPage() {
   const [autoAnalysis, setAutoAnalysis] = useState<any | null>(null);
   const [autoAnalysisError, setAutoAnalysisError] = useState<string | null>(null);
   const [shapeManuallyEdited, setShapeManuallyEdited] = useState(false);
+  const [manualEdits, setManualEdits] = useState<{ color: boolean; name: boolean; description: boolean }>({
+    color: false,
+    name: false,
+    description: false,
+  });
 
   // AI verification & external research state (triggered after Save Changes)
   const [verifyingLens, setVerifyingLens] = useState(false);
@@ -209,6 +214,7 @@ export default function AdminPage() {
     setAutoAnalysisError(null);
     setAnalyzingUpload(false);
     setShapeManuallyEdited(false);
+    setManualEdits({ color: false, name: false, description: false });
     setAcceptedSuggestions({});
     setConfirmedFrameShape("");
     setIsLensModalOpen(true);
@@ -246,6 +252,11 @@ export default function AdminPage() {
     setAutoAnalysisError(null);
     setAnalyzingUpload(false);
     setShapeManuallyEdited(Boolean(frame.shape));
+    setManualEdits({
+      color: Boolean(frame.color),
+      name: Boolean(frame.name),
+      description: Boolean(frame.description),
+    });
     setAcceptedSuggestions({});
     setConfirmedFrameShape(frame.shape || "");
     setIsLensModalOpen(true);
@@ -263,7 +274,12 @@ export default function AdminPage() {
     setAnalyzingUpload(true);
     setAutoAnalysisError(null);
     try {
-      const res = await adminAnalyzeLensImages(files, undefined, lensForm.brand.trim() || undefined);
+      const res = await adminAnalyzeLensImages(
+        files,
+        undefined,
+        lensForm.brand.trim() || undefined,
+        lensForm.category || "Normal Glasses"
+      );
       setAutoAnalysis(res);
 
       const detectedShape = res?.detectedFrameShape || "";
@@ -272,14 +288,14 @@ export default function AdminPage() {
         if (allowShapeAutoFill && detectedShape) {
           next.shape = detectedShape;
         }
-        if (!prev.color.trim() && res?.color && res.color !== "Unknown") {
+        if ((!manualEdits.color || !prev.color.trim()) && res?.color && res.color !== "Unknown") {
           next.color = res.color;
           next.color_family = res.colorFamily || res.color;
         }
-        if (!prev.name.trim() && res?.suggestedName) {
+        if ((!manualEdits.name || !prev.name.trim()) && res?.suggestedName) {
           next.name = res.suggestedName;
         }
-        if (!prev.description.trim() && res?.suggestedDescription) {
+        if ((!manualEdits.description || !prev.description.trim()) && res?.suggestedDescription) {
           next.description = res.suggestedDescription;
         }
         if (res?.material && res.material !== "Unknown") {
@@ -1464,39 +1480,49 @@ export default function AdminPage() {
 
                 {/* Automatic AI Visual Detection Summary (triggered immediately on image upload) */}
                 {analyzingUpload && (
-                  <div className="rounded-2xl border border-luxury-accent/40 bg-luxury-accent/10 p-3.5 flex items-center gap-3 text-xs text-luxury-goldLight">
-                    <div className="h-4 w-4 rounded-full border-2 border-luxury-accent/30 border-t-luxury-accent animate-spin shrink-0" />
-                    <span>Analyzing uploaded spectacle image with AI to detect Frame Shape and attributes...</span>
+                  <div className="rounded-2xl border border-luxury-accent/40 bg-luxury-accent/10 p-3.5 flex items-center justify-between gap-3 text-xs text-luxury-goldLight">
+                    <div className="flex items-center gap-3">
+                      <div className="h-4 w-4 rounded-full border-2 border-luxury-accent/30 border-t-luxury-accent animate-spin shrink-0" />
+                      <span>Analyzing uploaded spectacle image with AI to detect shape, colour, rim, and material...</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold shrink-0">
+                      Analyzing Image
+                    </span>
                   </div>
                 )}
 
                 {autoAnalysisError && !analyzingUpload && (
-                  <div className="rounded-2xl border border-amber-500/40 bg-amber-950/30 p-3 flex items-start gap-2 text-xs text-amber-200">
-                    <AlertCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
-                    <span>{autoAnalysisError}</span>
+                  <div className="rounded-2xl border border-red-500/40 bg-red-950/30 p-3 flex items-center justify-between gap-2 text-xs text-red-200">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                      <span>{autoAnalysisError}</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-red-300 text-[10px] font-bold shrink-0">
+                      Analysis Failed
+                    </span>
                   </div>
                 )}
 
                 {autoAnalysis && !analyzingUpload && (
-                  <div className="rounded-2xl border border-luxury-accent/30 bg-luxury-card/70 p-3.5 space-y-2 text-xs">
+                  <div className="rounded-2xl border border-luxury-accent/30 bg-luxury-card/70 p-3.5 space-y-2.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-luxury-accent flex items-center gap-1.5">
                         <Sparkles className="h-3.5 w-3.5" /> AI Visual Detection Summary
                       </span>
                       {autoAnalysis.needsReview ? (
                         <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
-                          Low Confidence — Please Confirm
+                          Low Confidence
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                          {Math.round((autoAnalysis.frameShapeConfidence || 0) * 100)}% Confidence
+                          Analysis Completed
                         </span>
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-[11px]">
                       <div>
-                        <span className="text-slate-400 block">Detected Shape</span>
+                        <span className="text-slate-400 block">Detected Frame Shape</span>
                         <span className="font-semibold text-white">
                           {autoAnalysis.detectedFrameShape}
                           {autoAnalysis.isClaritySufficient && autoAnalysis.frameShapeConfidence
@@ -1505,19 +1531,43 @@ export default function AdminPage() {
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block">Colour</span>
-                        <span className="font-semibold text-white">{autoAnalysis.color || "Unknown"}</span>
+                        <span className="text-slate-400 block">Detected Colour</span>
+                        <span className="font-semibold text-white">
+                          {autoAnalysis.color || "Unknown"}
+                          {autoAnalysis.secondaryColor ? ` / ${autoAnalysis.secondaryColor}` : ""}
+                          {autoAnalysis.isClaritySufficient && autoAnalysis.colorConfidence
+                            ? ` (${Math.round(autoAnalysis.colorConfidence * 100)}%)`
+                            : ""}
+                        </span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block">Material / Rim</span>
+                        <span className="text-slate-400 block">Frame Construction</span>
+                        <span className="font-semibold text-white">{autoAnalysis.rimType || "Unknown"}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Material (visual estimate)</span>
                         <span className="font-semibold text-white">
-                          {autoAnalysis.material || "Unknown"} • {autoAnalysis.rimType || "Unknown"}
+                          {autoAnalysis.material || "Unknown"}
+                          {autoAnalysis.isClaritySufficient && autoAnalysis.materialConfidence
+                            ? ` (${Math.round(autoAnalysis.materialConfidence * 100)}%)`
+                            : ""}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-400 block">Style</span>
                         <span className="font-semibold text-white">{autoAnalysis.style || "Classic"}</span>
                       </div>
+                      {autoAnalysis.lensTint ? (
+                        <div>
+                          <span className="text-slate-400 block">Lens Tint (Sunglasses)</span>
+                          <span className="font-semibold text-amber-300">{autoAnalysis.lensTint}</span>
+                        </div>
+                      ) : (
+                        <div>
+                          <span className="text-slate-400 block">Suggested Product Name</span>
+                          <span className="font-semibold text-white truncate block">{autoAnalysis.suggestedName || "—"}</span>
+                        </div>
+                      )}
                     </div>
 
                     {lensForm.shape &&
@@ -1544,24 +1594,30 @@ export default function AdminPage() {
 
                     {(autoAnalysis.alternativeShapes || []).length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        <span className="text-[10px] text-slate-400">Alternatives:</span>
-                        {autoAnalysis.alternativeShapes.map((alt: string) => (
-                          <button
-                            key={alt}
-                            type="button"
-                            onClick={() => {
-                              setShapeManuallyEdited(true);
-                              setLensForm((prev) => ({ ...prev, shape: alt }));
-                            }}
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
-                              lensForm.shape.toLowerCase() === alt.toLowerCase()
-                                ? "bg-luxury-accent/20 border-luxury-accent text-luxury-accent"
-                                : "bg-luxury-dark border-luxury-border text-slate-300 hover:text-white"
-                            }`}
-                          >
-                            {alt}
-                          </button>
-                        ))}
+                        <span className="text-[10px] text-slate-400">2nd / 3rd Predictions:</span>
+                        {autoAnalysis.alternativeShapes.slice(0, 2).map((alt: string, idx: number) => {
+                          const altScore = autoAnalysis.shapeScores?.[alt];
+                          const pctLabel = typeof altScore === "number" && autoAnalysis.isClaritySufficient
+                            ? ` (${Math.round(altScore * 100)}%)`
+                            : "";
+                          return (
+                            <button
+                              key={alt}
+                              type="button"
+                              onClick={() => {
+                                setShapeManuallyEdited(true);
+                                setLensForm((prev) => ({ ...prev, shape: alt }));
+                              }}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
+                                lensForm.shape.toLowerCase() === alt.toLowerCase()
+                                  ? "bg-luxury-accent/20 border-luxury-accent text-luxury-accent"
+                                  : "bg-luxury-dark border-luxury-border text-slate-300 hover:text-white"
+                              }`}
+                            >
+                              {idx === 0 ? "2nd" : "3rd"}: {alt}{pctLabel}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1599,7 +1655,10 @@ export default function AdminPage() {
                     <input
                       type="text"
                       value={lensForm.name}
-                      onChange={(e) => setLensForm({ ...lensForm, name: e.target.value })}
+                      onChange={(e) => {
+                        setManualEdits((prev) => ({ ...prev, name: e.target.value.trim().length > 0 }));
+                        setLensForm({ ...lensForm, name: e.target.value });
+                      }}
                       placeholder="AI-suggested if blank"
                       className="w-full rounded-xl border border-luxury-border bg-luxury-card px-3 py-2 text-white outline-none focus:border-luxury-accent"
                     />
@@ -1609,7 +1668,10 @@ export default function AdminPage() {
                     <input
                       type="text"
                       value={lensForm.color}
-                      onChange={(e) => setLensForm({ ...lensForm, color: e.target.value, color_family: e.target.value })}
+                      onChange={(e) => {
+                        setManualEdits((prev) => ({ ...prev, color: e.target.value.trim().length > 0 }));
+                        setLensForm({ ...lensForm, color: e.target.value, color_family: e.target.value });
+                      }}
                       placeholder="Leave blank or enter color"
                       className="w-full rounded-xl border border-luxury-border bg-luxury-card px-3 py-2 text-white outline-none"
                     />
@@ -1633,7 +1695,10 @@ export default function AdminPage() {
                   <textarea
                     rows={2}
                     value={lensForm.description}
-                    onChange={(e) => setLensForm({ ...lensForm, description: e.target.value })}
+                    onChange={(e) => {
+                      setManualEdits((prev) => ({ ...prev, description: e.target.value.trim().length > 0 }));
+                      setLensForm({ ...lensForm, description: e.target.value });
+                    }}
                     placeholder="AI-suggested after Save Changes if left blank"
                     className="w-full rounded-xl border border-luxury-border bg-luxury-card px-3 py-2 text-white outline-none"
                   />

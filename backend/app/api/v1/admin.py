@@ -69,6 +69,7 @@ async def admin_analyze_lens_images(
     files: List[UploadFile] = File(...),
     frame_shape: Optional[str] = Form(None),
     brand: Optional[str] = Form(None),
+    category: Optional[str] = Form(None),
 ):
     """
     Automatically analyze 1-3 uploaded spectacle images (primary + optional additional views)
@@ -115,6 +116,7 @@ async def admin_analyze_lens_images(
         image_bytes_list=image_bytes_list,
         frame_shape=frame_shape,
         brand=brand,
+        category=category,
     )
     if not result.get("success"):
         raise HTTPException(

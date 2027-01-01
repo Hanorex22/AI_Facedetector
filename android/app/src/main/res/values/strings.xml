@@ -4,4 +4,22 @@
     <string name="title_activity_main">AI Spectacle Advisor</string>
     <string name="package_name">com.aispectacle.advisor</string>
     <string name="custom_url_scheme">com.aispectacle.advisor</string>
+
+    <string name="notification_channel_name">AI Spectacle Updates</string>
+    <string name="notification_channel_desc">Product alerts, AI recommendation updates, and Admin notifications.</string>
+
+    <string name="error_offline_title">Unable to Reach Server</string>
+    <string name="error_offline_message">Please check your internet connection or verify the AI Spectacle Advisor server URL.</string>
+    <string name="action_retry">Retry Connection</string>
+    <string name="action_configure_server">Configure Server URL</string>
+
+    <string name="perm_camera_title">Camera Access Required</string>
+    <string name="perm_camera_rationale">AI Spectacle Advisor uses your camera for live face analysis, face landmark tracking, and real-time virtual spectacle try-on.</string>
+    <string name="perm_camera_denied">Camera permission is disabled. Enable it in App Settings to use Live Face Analysis and Virtual Try-On.</string>
+    <string name="perm_notification_title">Enable Notifications</string>
+    <string name="perm_notification_rationale">Allow notifications to receive eyewear recommendations, product updates, and Admin alerts.</string>
+    <string name="action_allow">Allow</string>
+    <string name="action_open_settings">Open Settings</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save &amp; Reload</string>
 </resources>

@@ -1,6 +1,24 @@
 import { Frame, AnalysisResponseData, RecommendationItem } from "@/types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
+export function resolveApiBase(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL;
+  if (configured && configured.trim()) {
+    return configured.trim().replace(/\/+$/, "");
+  }
+  if (typeof window !== "undefined") {
+    const { protocol, hostname, port } = window.location;
+    // Same-origin Next.js proxy (/api/* -> backend) or production HTTPS reverse proxy
+    if (port === "3000" || protocol === "https:") {
+      return "/api/v1";
+    }
+    if (hostname && hostname !== "localhost" && hostname !== "127.0.0.1") {
+      return `${protocol}//${hostname}:8000/api/v1`;
+    }
+  }
+  return "http://127.0.0.1:8000/api/v1";
+}
+
+const API_BASE = resolveApiBase();
 
 export async function analyzeFace(
   file: File | null,
@@ -242,12 +260,14 @@ export async function adminUploadLensImage(file: File, category?: string): Promi
 export async function adminAnalyzeLensImages(
   files: File[],
   frameShape?: string,
-  brand?: string
+  brand?: string,
+  category?: string
 ): Promise<any> {
   const formData = new FormData();
   files.slice(0, 3).forEach((f) => formData.append("files", f));
   if (frameShape) formData.append("frame_shape", frameShape);
   if (brand) formData.append("brand", brand);
+  if (category) formData.append("category", category);
   const res = await fetch(`${API_BASE}/admin/analyze-lens-image`, {
     method: "POST",
     headers: getAdminAuthHeaders(),

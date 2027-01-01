@@ -428,6 +428,14 @@ async def test_frame_shape_detection_categories_and_admin_correction():
     cv2.line(im,(233,125),(327,125),(25,25,28),7); cases.append(("Octagonal", im))
     # Geometric
     im = blank(); cv2.polylines(im,[np.array([[95,88],[225,88],[242,135],[188,184],[110,175]])],True,(25,25,28),9); cv2.polylines(im,[np.array([[335,88],[465,88],[450,175],[372,184],[318,135]])],True,(25,25,28),9); cv2.line(im,(225,95),(335,95),(25,25,28),7); cases.append(("Geometric", im))
+    # Wide 7/8-sided Geometric with slightly rounded corners (must not misclassify as Oval)
+    im = blank()
+    for cx_g in (165, 395):
+        g_pts = np.array([[cx_g-44,82],[cx_g+38,82],[cx_g+76,112],[cx_g+64,158],[cx_g+24,186],[cx_g-36,186],[cx_g-76,144],[cx_g-76,112]])
+        cv2.fillPoly(im, [g_pts], (238, 236, 242))
+        cv2.polylines(im, [g_pts], True, (150, 152, 158), 2, lineType=cv2.LINE_AA)
+    cv2.line(im, (241, 112), (319, 112), (120, 122, 128), 4)
+    cases.append(("Geometric", im))
     # Cat-Eye
     im = blank(); cv2.polylines(im,[np.array([[75,72],[235,102],[225,178],[100,174]])],True,(25,25,28),10); cv2.polylines(im,[np.array([[325,102],[485,72],[460,174],[335,178]])],True,(25,25,28),10); cv2.line(im,(235,108),(325,108),(25,25,28),8); cases.append(("Cat-Eye", im))
     # Wayfarer
@@ -735,3 +743,59 @@ async def test_custom_frame_shape_saving_and_deduplication():
 
         await ac.delete(f"/api/v1/admin/frames/{id1}", headers=headers)
         await ac.delete(f"/api/v1/admin/frames/{id2}", headers=headers)
+
+
+@pytest.mark.asyncio
+async def test_auto_product_detection_normal_and_sunglasses():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        login_res = await ac.post("/api/v1/auth/admin/login", json={"username": "admin", "password": "1287"})
+        headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+        # 1. Normal Glasses: Black Rectangle
+        rect_black = np.ones((240, 540, 3), dtype=np.uint8) * 248
+        cv2.rectangle(rect_black, (65, 65), (235, 165), (25, 25, 28), 12)
+        cv2.rectangle(rect_black, (305, 65), (475, 165), (25, 25, 28), 12)
+        cv2.line(rect_black, (235, 100), (305, 100), (25, 25, 28), 10)
+        _, enc_rect = cv2.imencode(".png", rect_black)
+
+        res_norm = await ac.post(
+            "/api/v1/admin/analyze-lens-image",
+            files=[("files", ("rect_black.png", enc_rect.tobytes(), "image/png"))],
+            data={"category": "Normal Glasses"},
+            headers=headers,
+        )
+        assert res_norm.status_code == 200
+        d_norm = res_norm.json()
+        assert d_norm["detectedFrameShape"] == "Rectangle"
+        assert d_norm["color"] == "Matte Black"
+        assert d_norm["rimType"] == "Full-Rim"
+        assert d_norm["category"] == "Normal Glasses"
+        assert "Rectangle" in d_norm["suggestedName"]
+        assert d_norm["lensTint"] is None
+
+        # 2. Sunglasses: Blue Gradient Rectangular Sunglasses
+        sun_grad = np.ones((240, 540, 3), dtype=np.uint8) * 248
+        for row_y in range(65, 166):
+            # Dark blue top -> light blue bottom (gradient)
+            t = (row_y - 65) / 100.0
+            bgr_col = (int(140 + 85 * t), int(55 + 115 * t), int(25 + 95 * t))
+            cv2.line(sun_grad, (70, row_y), (235, row_y), bgr_col, 1)
+            cv2.line(sun_grad, (305, row_y), (470, row_y), bgr_col, 1)
+        cv2.rectangle(sun_grad, (65, 65), (235, 165), (25, 25, 28), 10)
+        cv2.rectangle(sun_grad, (305, 65), (475, 165), (25, 25, 28), 10)
+        cv2.line(sun_grad, (235, 100), (305, 100), (25, 25, 28), 8)
+        _, enc_sun = cv2.imencode(".png", sun_grad)
+
+        res_sun = await ac.post(
+            "/api/v1/admin/analyze-lens-image",
+            files=[("files", ("sun_grad.png", enc_sun.tobytes(), "image/png"))],
+            data={"category": "Sunglasses"},
+            headers=headers,
+        )
+        assert res_sun.status_code == 200
+        d_sun = res_sun.json()
+        assert d_sun["category"] == "Sunglasses"
+        assert "Sunglasses" in d_sun["suggestedName"]
+        assert d_sun["lensTint"] is not None
+        assert "Gradient" in d_sun["lensTint"]
+        assert d_sun["isGradientLens"] is True

@@ -16,7 +16,7 @@ router = APIRouter(tags=["Frames"])
 
 # Path where processed/generated try-on frame PNG assets are cached
 _FRAME_ASSET_DIR = os.path.join(settings.STORAGE_DIR, "frames")
-_ASSET_CACHE_VERSION = "v5"
+_ASSET_CACHE_VERSION = "v6"
 
 @router.get("/frames", response_model=Dict[str, Any])
 async def list_frames(

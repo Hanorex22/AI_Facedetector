@@ -250,9 +250,9 @@ def _detect_and_separate_baked_temples(
     #  1. Both sides show substantial thick diagonal pixels inside the lens zone
     #  2. Bottom rim is noticeably thinner than the interior arm (rimless/thin-wire)
     is_thin_rim_with_baked_temples = (
-        l_cnt >= 180
-        and r_cnt >= 180
-        and bot_rim_thickness <= 3.0
+        l_cnt >= 140
+        and r_cnt >= 140
+        and bot_rim_thickness <= 3.4
     )
 
     if not is_thin_rim_with_baked_temples:
@@ -269,30 +269,27 @@ def _detect_and_separate_baked_temples(
     )
 
     # Build a removal mask for the inward-angled rear temple arms ONLY
-    # Dilate thick interior seeds slightly (by ~3px) to clear anti-aliased fringes
-    # while leaving the outer rim edge (x < 7.5% / x > 92.5%) and upper hinge lugs intact.
     seed_mask = np.where(left_thick | right_thick, 255, 0).astype(np.uint8)
     dilated_arm = cv2.dilate(
-        seed_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        seed_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     )
 
     # Protect outer hinge lug zone around (leftHinge, rightHinge) and top/bottom thin rim edges
     protect = np.zeros((h, w), dtype=bool)
-    protect[:, : int(w * 0.075)] = True
-    protect[:, int(w * 0.925) :] = True
+    protect[:, : int(w * 0.065)] = True
+    protect[:, int(w * 0.935) :] = True
     protect[: int(h * 0.16), :] = True
-    protect[int(h * 0.84) :, :] = True
+    protect[int(h * 0.85) :, :] = True
     # Protect central bridge & nose pads zone
-    protect[:, int(w * 0.34) : int(w * 0.66)] = True
+    protect[:, int(w * 0.35) : int(w * 0.65)] = True
 
     # Small circular guard around each hinge lug so the front connector stays intact
     yy, xx = np.ogrid[:h, :w]
-    lug_r = max(14.0, w * 0.030)
+    lug_r = max(13.0, w * 0.028)
     protect |= ((xx - lhx * w) ** 2 + (yy - lhy * h) ** 2) <= (lug_r ** 2)
     protect |= ((xx - rhx * w) ** 2 + (yy - rhy * h) ** 2) <= (lug_r ** 2)
 
     remove_mask = (dilated_arm > 0) & (~protect)
-    # Also remove faint low-alpha temple arm stubs immediately adjacent inside the arm zone
     out[remove_mask, 3] = 0
     return out, info
 
@@ -349,9 +346,9 @@ def compute_tryon_anchors_from_rgba(
         bridge_x = 0.50
         bridge_y = 0.38
 
-    # 2. Estimate left and right lens centers from left/right front regions
-    lx0, lx1 = int(w * 0.05), int(w * 0.44)
-    rx0, rx1 = int(w * 0.56), int(w * 0.95)
+    # 2. Estimate left and right lens centers from interior rim bands (excluding outer endpiece flare)
+    lx0, lx1 = int(w * 0.07), int(w * 0.44)
+    rx0, rx1 = int(w * 0.56), int(w * 0.93)
 
     def _lens_center(x0: int, x1: int, default_x: float) -> Tuple[float, float]:
         sub = alpha[:, x0:x1]
@@ -361,8 +358,8 @@ def compute_tryon_anchors_from_rgba(
         y_top = float(np.percentile(ys, 4))
         y_bot = float(np.percentile(ys, 96))
         cy = (y_top + y_bot) * 0.5 / h
-        x_l = float(np.percentile(xs, 10))
-        x_r = float(np.percentile(xs, 90))
+        x_l = float(np.percentile(xs, 12))
+        x_r = float(np.percentile(xs, 88))
         cx = (x0 + (x_l + x_r) * 0.5) / w
         return cx, cy
 

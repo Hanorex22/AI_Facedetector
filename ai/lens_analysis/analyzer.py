@@ -22,10 +22,12 @@ Round frames are never misclassified as Geometric/Polygonal.
 from __future__ import annotations
 
 import io
+import os
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
+import joblib
 import numpy as np
 from PIL import Image, ImageOps
 
@@ -68,28 +70,42 @@ _COLOR_PALETTE_LAB: List[Tuple[str, str, Tuple[int, int, int]]] = [
 ]
 
 
-def _decode_image_rgba_bgr(image_bytes: bytes) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-    """Decode bytes into orientation-corrected BGR image and optional alpha channel."""
+def _decode_image_rgba_bgr(
+    image_bytes: bytes, max_dim: int = 640
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Decode bytes into orientation-corrected, aspect-preserved BGR image and optional alpha channel."""
     try:
         pil_img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes)))
         if pil_img.mode in ("RGBA", "LA") or ("transparency" in pil_img.info):
             rgba = np.array(pil_img.convert("RGBA"))
             bgr = cv2.cvtColor(rgba[:, :, :3], cv2.COLOR_RGB2BGR)
             alpha = rgba[:, :, 3]
-            return bgr, alpha
-        rgb = np.array(pil_img.convert("RGB"))
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        return bgr, None
+        else:
+            rgb = np.array(pil_img.convert("RGB"))
+            bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+            alpha = None
     except Exception:
         nparr = np.frombuffer(image_bytes, np.uint8)
         bgr = cv2.imdecode(nparr, cv2.IMREAD_UNCHANGED)
         if bgr is None or bgr.size == 0:
             return None, None
         if len(bgr.shape) == 3 and bgr.shape[2] == 4:
-            return bgr[:, :, :3], bgr[:, :, 3]
-        if len(bgr.shape) == 2:
-            bgr = cv2.cvtColor(bgr, cv2.COLOR_GRAY2BGR)
-        return bgr, None
+            alpha = bgr[:, :, 3]
+            bgr = bgr[:, :, :3]
+        else:
+            if len(bgr.shape) == 2:
+                bgr = cv2.cvtColor(bgr, cv2.COLOR_GRAY2BGR)
+            alpha = None
+
+    h, w = bgr.shape[:2]
+    longest = max(h, w)
+    if longest > max_dim:
+        scale = max_dim / float(longest)
+        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        bgr = cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_AREA)
+        if alpha is not None:
+            alpha = cv2.resize(alpha, (nw, nh), interpolation=cv2.INTER_AREA)
+    return bgr, alpha
 
 
 def _extract_foreground_mask(bgr: np.ndarray, alpha: Optional[np.ndarray]) -> Tuple[np.ndarray, np.ndarray, bool]:
@@ -97,7 +113,8 @@ def _extract_foreground_mask(bgr: np.ndarray, alpha: Optional[np.ndarray]) -> Tu
     Segment eyewear pixels cleanly:
       1. Preserves existing alpha transparency when provided.
       2. Uses mild CLAHE contrast normalization on low-contrast images,
-         bilateral smoothing + adaptive studio-background distance + Canny edge fusion,
+         edge-preserving bilateral smoothing + adaptive studio-background distance
+         + multi-scale Canny/Scharr edge fusion (preserving crisp polygonal corners),
          and strips bottom studio floor shadows.
       3. Returns (clean_fg_mask, closed_contour_mask, has_alpha).
     """
@@ -109,7 +126,7 @@ def _extract_foreground_mask(bgr: np.ndarray, alpha: Optional[np.ndarray]) -> Tu
         opaque_ratio = float(np.mean(alpha >= 40))
         if transparent_ratio > 0.10 and opaque_ratio > 0.03:
             mask = np.where(alpha >= 40, 255, 0).astype(np.uint8)
-            closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+            closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
             return mask, closed, True
 
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
@@ -121,7 +138,7 @@ def _extract_foreground_mask(bgr: np.ndarray, alpha: Optional[np.ndarray]) -> Tu
     else:
         bgr_proc = bgr
 
-    smoothed = cv2.bilateralFilter(bgr_proc, d=7, sigmaColor=40, sigmaSpace=40)
+    smoothed = cv2.bilateralFilter(bgr_proc, d=5, sigmaColor=30, sigmaSpace=30)
     border = max(4, min(h, w) // 16)
     border_pixels = np.concatenate([
         smoothed[:border, :, :].reshape(-1, 3),
@@ -134,25 +151,35 @@ def _extract_foreground_mask(bgr: np.ndarray, alpha: Optional[np.ndarray]) -> Tu
     diff = np.linalg.norm(smoothed.astype(np.float32) - bg_median, axis=2)
     gray = cv2.cvtColor(smoothed, cv2.COLOR_BGR2GRAY)
     bg_std = float(np.mean(np.std(border_pixels.astype(np.float32), axis=0)))
-    thresh = max(20.0, min(55.0, bg_std * 2.5 + 18.0))
+    thresh = max(16.0, min(50.0, bg_std * 2.5 + 14.0))
 
     color_mask = (diff > thresh).astype(np.uint8) * 255
-    edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 35, 110)
-    edges_dilated = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 28, 95)
+    gx = cv2.Scharr(gray, cv2.CV_32F, 1, 0)
+    gy = cv2.Scharr(gray, cv2.CV_32F, 0, 1)
+    grad_mag = cv2.magnitude(gx, gy)
+    grad_mask = (grad_mag > 85.0).astype(np.uint8) * 255
+    edge_union = cv2.bitwise_or(edges, grad_mask)
+    edges_dilated = cv2.dilate(edge_union, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
     combined = cv2.bitwise_or(color_mask, edges_dilated)
 
-    combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
-    combined = cv2.morphologyEx(combined, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+    combined = cv2.morphologyEx(combined, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
     combined = _strip_studio_floor_shadow(combined)
-    closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
     return combined, closed, False
 
 
-def _classify_color(bgr: np.ndarray, fg_mask: np.ndarray) -> Tuple[str, str, float]:
-    """Identify dominant frame colour & colour family from foreground pixels."""
+def _classify_color_rich(
+    bgr: np.ndarray, fg_mask: np.ndarray
+) -> Tuple[str, str, float, Optional[str], str, bool]:
+    """
+    Identify dominant frame colour, colour family, confidence, optional secondary
+    colour, finish (Matte / Glossy / Brushed / Transparent), and metallic appearance.
+    """
     ys, xs = np.where(fg_mask > 0)
     if len(ys) < 30:
-        return "Unknown", "Classic", 0.0
+        return "Unknown", "Classic", 0.0, None, "Unknown", False
 
     pixels_bgr = bgr[ys, xs]
     pixels_rgb = pixels_bgr[:, ::-1]
@@ -164,17 +191,19 @@ def _classify_color(bgr: np.ndarray, fg_mask: np.ndarray) -> Tuple[str, str, flo
 
     mean_v = float(np.mean(filtered_hsv[:, 2]))
     mean_s = float(np.mean(filtered_hsv[:, 1]))
+    std_v = float(np.std(filtered_hsv[:, 2]))
     std_h = float(np.std(filtered_hsv[:, 0]))
 
-    if mean_v > 200 and mean_s < 28:
-        return "Crystal Clear", "Crystal", 0.72
+    if mean_v > 195 and mean_s < 28:
+        return "Crystal Clear", "Crystal", 0.74, None, "Transparent", False
 
     median_rgb = np.median(filtered_rgb, axis=0).astype(np.float32)
 
     brown_mask = (filtered_hsv[:, 0] >= 8) & (filtered_hsv[:, 0] <= 26) & (filtered_hsv[:, 1] > 45)
     dark_mask = filtered_hsv[:, 2] < 70
-    if np.mean(brown_mask) > 0.25 and np.mean(dark_mask) > 0.15 and np.std(filtered_hsv[:, 2]) > 32:
-        return "Havana Tortoise", "Tortoise", 0.82
+    if np.mean(brown_mask) > 0.25 and np.mean(dark_mask) > 0.15 and std_v > 32:
+        sec = "Gold" if np.mean(filtered_hsv[:, 2] > 160) > 0.10 else None
+        return "Havana Tortoise", "Tortoise", 0.84, sec, "Glossy", False
 
     sample_lab = cv2.cvtColor(np.uint8([[median_rgb]]), cv2.COLOR_RGB2LAB)[0, 0].astype(np.float32)
 
@@ -187,16 +216,108 @@ def _classify_color(bgr: np.ndarray, fg_mask: np.ndarray) -> Tuple[str, str, flo
             best_name = cname
             best_family = cfamily
 
-    if best_family == "Black" and mean_v > 140 and mean_s < 35:
-        best_name, best_family = "Brushed Silver", "Silver"
-    elif mean_v < 52 and mean_s < 65:
-        best_name, best_family = "Matte Black", "Black"
+    # Differentiate Silver vs Charcoal Gunmetal / Grey, and Gold vs Rose Gold
+    med_h = float(np.median(filtered_hsv[:, 0]))
+    if best_family in ("Black", "Silver") and mean_s < 35:
+        if mean_v > 152:
+            best_name, best_family = "Brushed Silver", "Silver"
+        elif mean_v >= 72:
+            best_name, best_family = "Gunmetal Grey", "Black"
+        else:
+            best_name, best_family = "Matte Black", "Black"
+    elif best_name in ("Brushed Gold", "Rose Gold"):
+        # Positive Lab a* + reddish hue distinguishes Rose Gold from yellow Gold
+        if float(sample_lab[1]) >= 134.0 or med_h <= 15 or med_h >= 166:
+            best_name, best_family = "Rose Gold", "Gold"
+        else:
+            best_name, best_family = "Brushed Gold", "Gold"
+
+    is_metallic = best_family in ("Silver", "Gold") or ("Gunmetal" in best_name and std_v > 28)
+    if mean_s < 28 and mean_v > 185:
+        finish = "Transparent"
+    elif is_metallic:
+        finish = "Brushed" if std_v < 45 else "Polished"
+    elif std_v > 34:
+        finish = "Glossy"
+    else:
+        finish = "Matte"
+
+    # Check for a distinct secondary colour cluster (>= 18% of foreground pixels)
+    secondary_color: Optional[str] = None
+    if len(filtered_rgb) >= 60:
+        step = max(1, len(filtered_rgb) // 250)
+        sub_lab = cv2.cvtColor(filtered_rgb[::step].reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float32)
+        dists_from_primary = np.linalg.norm(sub_lab - sample_lab, axis=1)
+        far_pts = sub_lab[dists_from_primary > 38.0]
+        if len(far_pts) >= max(8, int(len(sub_lab) * 0.18)):
+            sec_med = np.median(far_pts, axis=0)
+            sec_best_name, sec_best_dist = None, 9999.0
+            for cname, _, ref_rgb in _COLOR_PALETTE_LAB:
+                ref_lab = cv2.cvtColor(np.uint8([[ref_rgb]]), cv2.COLOR_RGB2LAB)[0, 0].astype(np.float32)
+                d = float(np.linalg.norm(sec_med - ref_lab))
+                if d < sec_best_dist:
+                    sec_best_dist = d
+                    sec_best_name = cname
+            if sec_best_name and sec_best_name != best_name and sec_best_dist < 55.0:
+                secondary_color = sec_best_name
 
     conf = max(0.45, min(0.92, 1.0 - (best_dist / 130.0)))
     if std_h > 45 and mean_s < 25 and mean_v > 215:
-        return "Unknown", "Classic", 0.35
+        return "Unknown", "Classic", 0.35, None, "Unknown", False
 
-    return best_name, best_family, round(conf, 2)
+    return best_name, best_family, round(conf, 2), secondary_color, finish, is_metallic
+
+
+def _classify_color(bgr: np.ndarray, fg_mask: np.ndarray) -> Tuple[str, str, float]:
+    """Backward-compatible wrapper returning (color_name, color_family, confidence)."""
+    c_name, c_fam, c_conf, _, _, _ = _classify_color_rich(bgr, fg_mask)
+    return c_name, c_fam, c_conf
+
+
+def _analyze_sunglasses_lens_tint(
+    bgr: np.ndarray, bbox: Tuple[int, int, int, int]
+) -> Tuple[Optional[str], bool]:
+    """Inspect left/right lens interior regions to identify visible sunglass tint & gradient."""
+    x, y, bw, bh = bbox
+    if bw < 30 or bh < 16:
+        return None, False
+
+    roi = bgr[y : y + bh, x : x + bw]
+    rh, rw = roi.shape[:2]
+    left_lens = roi[int(rh * 0.24) : int(rh * 0.78), int(rw * 0.14) : int(rw * 0.38)]
+    right_lens = roi[int(rh * 0.24) : int(rh * 0.78), int(rw * 0.62) : int(rw * 0.86)]
+    if left_lens.size == 0 or right_lens.size == 0:
+        return None, False
+
+    lens_bgr = np.concatenate([left_lens.reshape(-1, 3), right_lens.reshape(-1, 3)], axis=0)
+    lens_lab = cv2.cvtColor(lens_bgr.reshape(-1, 1, 3), cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+    lens_hsv = cv2.cvtColor(lens_bgr.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
+
+    mean_l = float(np.mean(lens_lab[:, 0]))
+    if mean_l > 215.0:
+        return "Light / Clear Tint", False
+
+    # Gradient check: top third of lens interior noticeably darker than bottom third
+    top_l = float(np.mean(cv2.cvtColor(left_lens[: max(2, left_lens.shape[0] // 3), :], cv2.COLOR_BGR2LAB)[:, :, 0]))
+    bot_l = float(np.mean(cv2.cvtColor(left_lens[max(2, (2 * left_lens.shape[0]) // 3) :, :], cv2.COLOR_BGR2LAB)[:, :, 0]))
+    is_gradient = (bot_l - top_l) >= 22.0
+
+    med_h = float(np.median(lens_hsv[:, 0]))
+    mean_s = float(np.mean(lens_hsv[:, 1]))
+    if mean_s < 32:
+        tint = "Dark Smoke Tint" if mean_l < 110 else "Grey Tint"
+    elif 8 <= med_h <= 28:
+        tint = "Brown / Amber Tint"
+    elif 35 <= med_h <= 85:
+        tint = "Green / G-15 Tint"
+    elif 90 <= med_h <= 130:
+        tint = "Blue Tint"
+    else:
+        tint = "Rose / Violet Tint"
+
+    if is_gradient:
+        tint = f"Gradient {tint}"
+    return tint, is_gradient
 
 
 def _analyze_rim_and_material(
@@ -279,11 +400,12 @@ def _compute_contour_geometry(
 ) -> Dict[str, float]:
     """
     Extract rich geometric descriptors from a single eye-rim contour:
-      - aspect ratio, circularity, extent
-      - ellipse fit radial RMSE (separates true curved Round/Oval from polygonal shapes)
-      - perimeter curvature smoothness & straight-edge fraction
-      - polygonal corner counts (approxPolyDP & turning peaks)
-      - top-vs-bottom taper & outer-corner upsweep (Cat-Eye vs Wayfarer vs Aviator)
+      - aspect ratio, circularity, extent, rectangularity, solidity
+      - ellipse & circle fit radial RMSE (separates smooth Round/Oval from polygonal shapes)
+      - multi-scale perimeter curvature smoothness, straight-edge fraction & corner peaks
+      - polygonal corner counts (approxPolyDP at coarse & fine tolerances)
+      - top-vs-bottom taper, flatness, & outer-corner upsweep
+      - log-transformed Hu moments
     """
     lx, ly, lw, lh = cv2.boundingRect(cnt)
     area = max(1.0, float(cv2.contourArea(cnt)))
@@ -291,6 +413,14 @@ def _compute_contour_geometry(
     aspect = lw / max(1.0, float(lh))
     circ = (4.0 * np.pi * area) / (perim ** 2)
     extent = area / max(1.0, float(lw * lh))
+
+    hull = cv2.convexHull(cnt)
+    hull_area = max(1.0, float(cv2.contourArea(hull)))
+    solidity = area / hull_area
+
+    rect = cv2.minAreaRect(cnt)
+    rect_area = max(1.0, float(rect[1][0] * rect[1][1]))
+    rectangularity = min(1.0, area / rect_area)
 
     # Ellipse-fit residual: smooth circles & ovals sit within ~1-4% radial RMSE
     ellipse_rmse = 0.12
@@ -311,13 +441,21 @@ def _compute_contour_geometry(
         except Exception:
             ellipse_rmse = 0.10
 
-    # Curvature & corner concentration along resampled perimeter
-    res = _resample_contour(cnt, 64)
+    # Circle-fit radial CV from centroid
+    pts_c = cnt.reshape(-1, 2).astype(np.float32)
+    cx_m, cy_m = float(np.mean(pts_c[:, 0])), float(np.mean(pts_c[:, 1]))
+    radii = np.sqrt((pts_c[:, 0] - cx_m) ** 2 + (pts_c[:, 1] - cy_m) ** 2)
+    circle_rmse = float(np.std(radii) / max(1.0, float(np.mean(radii))))
+
+    # Curvature & corner concentration along 96-point resampled perimeter
+    res = _resample_contour(cnt, 96)
     n = len(res)
     straight_frac = 0.0
     curvature_cv = 1.0
     corner_peaks = 4
-    if n >= 16:
+    max_turn_deg = 0.0
+    p90_turn_deg = 0.0
+    if n >= 24:
         k = 3
         turns = np.zeros(n, dtype=np.float32)
         for i in range(n):
@@ -330,8 +468,10 @@ def _compute_contour_geometry(
                 turns[i] = float(np.rad2deg(np.arccos(cos_t)))
         mean_turn = float(np.mean(turns)) + 1e-4
         curvature_cv = float(np.std(turns) / mean_turn)
-        straight_frac = float(np.mean(turns < 8.5))
-        thresh_peak = max(18.0, mean_turn * 1.45)
+        straight_frac = float(np.mean(turns < 9.5))
+        max_turn_deg = float(np.max(turns))
+        p90_turn_deg = float(np.percentile(turns, 90))
+        thresh_peak = max(16.0, mean_turn * 1.40)
         peaks = 0
         cooldown = 0
         for i in range(n):
@@ -342,12 +482,13 @@ def _compute_contour_geometry(
             next_t = turns[(i + 1) % n]
             if turns[i] >= thresh_peak and turns[i] >= prev_t and turns[i] >= next_t:
                 peaks += 1
-                cooldown = 4
+                cooldown = 5
         corner_peaks = peaks
 
-    approx_verts = len(cv2.approxPolyDP(cnt, 0.025 * perim, True))
+    approx_verts = len(cv2.approxPolyDP(cnt, 0.022 * perim, True))
+    approx_verts_fine = len(cv2.approxPolyDP(cnt, 0.014 * perim, True))
 
-    # Top third vs bottom third width + outer vs inner top upsweep
+    # Top third vs bottom third width + outer vs inner top upsweep + flatness
     mask_cnt = np.zeros((lh, lw), dtype=np.uint8)
     shifted = cnt.copy()
     shifted[:, 0, 0] -= lx
@@ -363,6 +504,18 @@ def _compute_contour_geometry(
     taper = top_w / max(1.0, bot_w)
     bot_to_mid = bot_w / max(1.0, mid_w)
 
+    # Top & bottom flatness across middle 50% of lens width
+    x_s, x_e = max(0, int(lw * 0.25)), min(lw, int(lw * 0.75))
+    top_ys: List[float] = []
+    bot_ys: List[float] = []
+    for col in range(x_s, x_e):
+        col_ys = np.where(mask_cnt[:, col] > 0)[0]
+        if len(col_ys):
+            top_ys.append(float(col_ys[0]))
+            bot_ys.append(float(col_ys[-1]))
+    top_flatness = float(np.std(top_ys) / max(1.0, float(lh))) if len(top_ys) >= 4 else 0.10
+    bot_flatness = float(np.std(bot_ys) / max(1.0, float(lh))) if len(bot_ys) >= 4 else 0.10
+
     # Outer upper upsweep: compare y_min of outer quarter vs inner quarter
     q = max(2, lw // 4)
     left_ys = np.where(mask_cnt[:, :q] > 0)[0]
@@ -375,18 +528,33 @@ def _compute_contour_geometry(
     )
     upsweep_ratio = (inner_top_y - outer_top_y) / max(1.0, float(lh))
 
+    moments = cv2.moments(mask_cnt)
+    hu = cv2.HuMoments(moments).flatten()
+    hu_logs = [-np.sign(h_v) * np.log10(abs(h_v) + 1e-12) for h_v in hu[:3]]
+
     return {
         "aspect": aspect,
         "circularity": circ,
         "extent": extent,
+        "rectangularity": rectangularity,
+        "solidity": solidity,
         "ellipseRmse": ellipse_rmse,
+        "circleRmse": circle_rmse,
         "curvatureCv": curvature_cv,
         "straightFraction": straight_frac,
         "cornerPeaks": float(corner_peaks),
+        "maxTurnDeg": max_turn_deg,
+        "p90TurnDeg": p90_turn_deg,
         "approxVerts": float(approx_verts),
+        "approxVertsFine": float(approx_verts_fine),
         "taper": taper,
         "botToMid": bot_to_mid,
+        "topFlatness": top_flatness,
+        "botFlatness": bot_flatness,
         "upsweepRatio": upsweep_ratio,
+        "hu0": float(hu_logs[0]),
+        "hu1": float(hu_logs[1]),
+        "hu2": float(hu_logs[2]),
     }
 
 
@@ -423,25 +591,67 @@ def _extract_eye_rim_contours(
         lefts = [t for t in interior if t[1]]
         rights = [t for t in interior if not t[1]]
         if lefts and rights:
-            chosen = [lefts[0], rights[0]]
-            la = cv2.contourArea(lefts[0][0])
-            ra = cv2.contourArea(rights[0][0])
-            symmetry = min(la, ra) / max(1.0, max(la, ra))
+            raw_chosen = [lefts[0], rights[0]]
         else:
-            chosen = interior[:2]
-            symmetry = 0.85
+            raw_chosen = interior[:2]
+        chosen: List[Tuple[np.ndarray, bool]] = []
+        for cnt_i, is_l in raw_chosen:
+            area_i = max(1.0, float(cv2.contourArea(cnt_i)))
+            perim_i = max(1.0, float(cv2.arcLength(cnt_i, True)))
+            circ_i = (4.0 * np.pi * area_i) / (perim_i ** 2)
+            hull_i = cv2.convexHull(cnt_i)
+            hull_area_i = max(1.0, float(cv2.contourArea(hull_i)))
+            if circ_i < 0.48 or (area_i / hull_area_i) < 0.78:
+                chosen.append((hull_i, is_l))
+            else:
+                chosen.append((cnt_i, is_l))
+        la = cv2.contourArea(chosen[0][0])
+        ra = cv2.contourArea(chosen[1][0])
+        symmetry = min(la, ra) / max(1.0, max(la, ra))
         return chosen, round(float(symmetry), 2)
 
-    # Fallback: trim central bridge & fill any hollow open-ring arcs so contour
-    # geometry measures the true lens silhouette rather than a thin wire ring.
+    # Fallback: trim central bridge & outer temple stalks, then solidify lens silhouette
     mid_pad = max(2, int(bw * 0.05))
     left_half = raw_roi[:, : max(4, (bw // 2) - mid_pad)].copy()
     right_half = raw_roi[:, min(bw - 4, (bw // 2) + mid_pad) :].copy()
 
-    def _solidify_half(half_mask: np.ndarray) -> Optional[np.ndarray]:
-        # Gently bridge small breaks (up to ~12px) on ultra-thin rimless arcs
+    def _trim_outer_temple_stalk(half_mask: np.ndarray, is_left: bool) -> np.ndarray:
+        """Trim thin horizontal outer temple/endpiece stalks that protrude past the lens rim."""
+        hh, hw = half_mask.shape[:2]
+        if hw < 24 or hh < 14:
+            return half_mask
+        col_heights = np.sum(half_mask > 0, axis=0)
+        max_col_h = max(1, int(np.max(col_heights)))
+        stalk_thresh = max(3, int(max_col_h * 0.24))
+        out = half_mask.copy()
+        if is_left:
+            # Scan from outer left edge inward up to 16% of half-width
+            limit = max(2, int(hw * 0.16))
+            cut_x = 0
+            for cx_i in range(limit):
+                if col_heights[cx_i] <= stalk_thresh:
+                    cut_x = cx_i + 1
+                else:
+                    break
+            if cut_x > 0:
+                out[:, :cut_x] = 0
+        else:
+            limit = max(2, int(hw * 0.16))
+            cut_x = hw
+            for cx_i in range(hw - 1, hw - limit - 1, -1):
+                if col_heights[cx_i] <= stalk_thresh:
+                    cut_x = cx_i
+                else:
+                    break
+            if cut_x < hw:
+                out[:, cut_x:] = 0
+        return out
+
+    def _solidify_half(half_mask: np.ndarray, is_left: bool) -> Optional[np.ndarray]:
+        trimmed = _trim_outer_temple_stalk(half_mask, is_left)
+        # Gently bridge small breaks (5x5 rect preserves crisp polygon corners)
         bridged = cv2.morphologyEx(
-            half_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+            trimmed, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
         )
         cnts, _ = cv2.findContours(bridged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not cnts:
@@ -449,14 +659,16 @@ def _extract_eye_rim_contours(
         largest = max(cnts, key=cv2.contourArea)
         lx, ly, lw, lh = cv2.boundingRect(largest)
         area = cv2.contourArea(largest)
-        if area / max(1.0, float(lw * lh)) < 0.38 and len(largest) >= 5:
-            # Thin open C-ring: use convex hull as solid lens silhouette
-            return cv2.convexHull(largest)
+        hull = cv2.convexHull(largest)
+        hull_area = max(1.0, float(cv2.contourArea(hull)))
+        if (area / max(1.0, float(lw * lh)) < 0.42 or area / hull_area < 0.82) and len(largest) >= 5:
+            # Thin open C-ring or broken rimless arc: use convex hull as solid lens silhouette
+            return hull
         return largest
 
     chosen_outer: List[Tuple[np.ndarray, bool]] = []
-    l_best = _solidify_half(left_half)
-    r_best = _solidify_half(right_half)
+    l_best = _solidify_half(left_half, True)
+    r_best = _solidify_half(right_half, False)
     if l_best is not None:
         chosen_outer.append((l_best, True))
     if r_best is not None:
@@ -472,16 +684,88 @@ def _extract_eye_rim_contours(
     return chosen_outer, round(float(symmetry), 2)
 
 
+SHAPE_FEATURE_KEYS: Tuple[str, ...] = (
+    "aspect",
+    "circularity",
+    "extent",
+    "rectangularity",
+    "solidity",
+    "ellipseRmse",
+    "circleRmse",
+    "curvatureCv",
+    "straightFraction",
+    "cornerPeaks",
+    "maxTurnDeg",
+    "p90TurnDeg",
+    "approxVerts",
+    "approxVertsFine",
+    "taper",
+    "botToMid",
+    "topFlatness",
+    "botFlatness",
+    "upsweepRatio",
+    "hu0",
+    "hu1",
+    "hu2",
+    "frameAspectRatio",
+    "symmetry",
+    "topDensity",
+    "botDensity",
+    "fgDensity",
+)
+
+_SHAPE_MODEL_PATH = os.path.join(os.path.dirname(__file__), "shape_model.joblib")
+_SHAPE_MODEL_CACHE: Optional[Any] = None
+_SHAPE_MODEL_LOADED: bool = False
+
+
+def _load_shape_model() -> Optional[Any]:
+    """Lazily load the trained scikit-learn frame shape classifier if available."""
+    global _SHAPE_MODEL_CACHE, _SHAPE_MODEL_LOADED
+    if _SHAPE_MODEL_LOADED:
+        return _SHAPE_MODEL_CACHE
+    _SHAPE_MODEL_LOADED = True
+    if os.path.exists(_SHAPE_MODEL_PATH):
+        try:
+            _SHAPE_MODEL_CACHE = joblib.load(_SHAPE_MODEL_PATH)
+        except Exception:
+            _SHAPE_MODEL_CACHE = None
+    return _SHAPE_MODEL_CACHE
+
+
+def reload_shape_model() -> Optional[Any]:
+    """Force reload of the trained frame shape classifier from disk."""
+    global _SHAPE_MODEL_LOADED
+    _SHAPE_MODEL_LOADED = False
+    return _load_shape_model()
+
+
+def extract_shape_feature_vector(
+    avg_feats: Dict[str, float],
+    rim_cues: Dict[str, float],
+    frame_aspect: float,
+    symmetry: float,
+) -> np.ndarray:
+    """Build the canonical 27-dimensional feature vector shared between training and inference."""
+    merged: Dict[str, float] = dict(avg_feats)
+    merged["frameAspectRatio"] = float(frame_aspect)
+    merged["symmetry"] = float(symmetry)
+    merged["topDensity"] = float(rim_cues.get("topDensity", 0.0))
+    merged["botDensity"] = float(rim_cues.get("botDensity", 0.0))
+    merged["fgDensity"] = float(rim_cues.get("fgDensity", 0.0))
+    return np.array([float(merged.get(k, 0.0)) for k in SHAPE_FEATURE_KEYS], dtype=np.float32)
+
+
 def _classify_frame_shape(
     fg_mask: np.ndarray,
     bbox: Tuple[int, int, int, int],
     rim_type: str,
     rim_cues: Dict[str, float],
+    use_ml_model: bool = True,
 ) -> Tuple[str, float, List[str], Dict[str, float], Dict[str, Any]]:
     """
-    Classify the overall spectacle FRAME SHAPE across the 12 supported categories:
-      Round, Oval, Rectangle, Square, Geometric, Cat-Eye, Aviator,
-      Browline, Wayfarer, Hexagonal, Octagonal, Other / Unknown.
+    Classify the overall spectacle FRAME SHAPE across supported categories using
+    a hybrid of geometric contour analysis and a trained ML classifier.
 
     Returns (frame_shape, confidence, alternative_shapes, all_scores, visual_proportions).
     """
@@ -508,12 +792,14 @@ def _classify_frame_shape(
     straight_frac = avg["straightFraction"]
     corner_peaks = avg["cornerPeaks"]
     verts = avg["approxVerts"]
+    verts_fine = avg["approxVertsFine"]
     taper = avg["taper"]
     bot_to_mid = avg["botToMid"]
+    top_flat = avg["topFlatness"]
     upsweep = avg["upsweepRatio"]
 
-    is_smooth_curved = (ellipse_rmse <= 0.048) and (straight_frac < 0.28) and (curv_cv < 0.55)
-    is_polygonal = (straight_frac >= 0.30) or (ellipse_rmse > 0.052) or (curv_cv >= 0.58)
+    is_smooth_curved = (ellipse_rmse <= 0.045) and (straight_frac < 0.28) and (curv_cv < 0.58)
+    is_polygonal = (straight_frac >= 0.28) or (ellipse_rmse >= 0.042) or (curv_cv >= 0.62)
 
     scores: Dict[str, float] = {
         "Round": 0.0,
@@ -541,22 +827,24 @@ def _classify_frame_shape(
         round_score = 0.45 * min(1.0, circ / 0.88) + 0.35 * max(0.0, 1.0 - ellipse_rmse / 0.08) + 0.20 * max(0.0, 1.0 - straight_frac)
         if is_smooth_curved:
             round_score = min(0.98, round_score + 0.14)
-        elif curv_cv >= 0.65 and straight_frac >= 0.30:
-            round_score *= 0.62  # Penalize polygonal hexagons/octagons with sharp corners
+        elif curv_cv >= 0.65 and straight_frac >= 0.28:
+            round_score *= 0.55  # Penalize polygonal hexagons/octagons/geometric with sharp corners
         if abs(aspect - 1.0) <= 0.10 and is_smooth_curved:
             round_score = max(round_score, 0.88)
         scores["Round"] = round_score
     else:
-        scores["Round"] = max(0.0, 0.35 - abs(aspect - 1.0) * 0.5)
+        scores["Round"] = max(0.0, 0.30 - abs(aspect - 1.0) * 0.5)
 
-    # 2. Oval: elliptical curve wider than tall, smooth perimeter
-    if 1.18 < aspect <= 1.85:
-        oval_score = 0.40 * min(1.0, circ / 0.84) + 0.40 * max(0.0, 1.0 - ellipse_rmse / 0.08) + 0.20 * max(0.0, 1.0 - straight_frac)
+    # 2. Oval: elliptical curve wider than tall, smooth perimeter (penalize flat tops & sharp polygon corners)
+    if 1.16 <= aspect <= 1.85:
+        oval_score = 0.40 * min(1.0, circ / 0.84) + 0.40 * max(0.0, 1.0 - ellipse_rmse / 0.075) + 0.20 * max(0.0, 1.0 - straight_frac)
         if is_smooth_curved:
             oval_score = min(0.96, oval_score + 0.12)
-        elif straight_frac >= 0.35:
-            oval_score *= 0.65
-        if taper >= 1.25 or upsweep >= 0.10:
+        elif straight_frac >= 0.32 or curv_cv >= 0.72:
+            oval_score *= 0.48
+        if top_flat <= 0.015 and corner_peaks >= 5:
+            oval_score *= 0.52
+        if taper >= 1.25 or upsweep >= 0.08:
             oval_score *= 0.65
         scores["Oval"] = oval_score
 
@@ -568,10 +856,10 @@ def _classify_frame_shape(
     # 3. Square & Rectangle: 4 straight sides, high extent, low taper/upsweep
     rect_like = is_polygonal and extent >= 0.78 and upsweep < 0.08
     if rect_like:
-        poly4_bonus = 0.20 if (3 <= corner_peaks <= 5 or 4 <= verts <= 5) else 0.08
+        poly4_bonus = 0.20 if (3 <= corner_peaks <= 5 or 4 <= verts <= 5) else 0.06
         base_box = min(0.95, 0.45 * min(1.0, extent / 0.92) + 0.35 * min(1.0, straight_frac / 0.65) + poly4_bonus)
-        if taper >= 1.12:
-            base_box *= 0.68
+        if taper >= 1.12 or (verts >= 7 and corner_peaks >= 6):
+            base_box *= 0.60
         if is_browline_profile:
             base_box *= 0.65
         if 0.84 <= aspect <= 1.20:
@@ -581,32 +869,43 @@ def _classify_frame_shape(
             scores["Rectangle"] = base_box
             scores["Square"] = base_box * 0.50
 
-    # 4. Hexagonal / Octagonal / Geometric (requires polygonal straight edges & corner peaks, never smooth Round!)
+    # 4. Hexagonal / Octagonal / Geometric (requires polygonal straight edges or distinct corner peaks, never smooth Round!)
     if is_polygonal and not is_smooth_curved:
         hex_vert_match = 1.0 if (round(verts) == 6 or round(corner_peaks) == 6) else (
-            0.55 if (round(verts) == 6 or (round(corner_peaks) == 6 and 5 <= verts <= 7)) else 0.0
+            0.55 if (5 <= verts <= 7 and corner_peaks >= 5) else 0.0
         )
         if hex_vert_match > 0 and (ellipse_rmse >= 0.025 or curv_cv >= 0.60):
             hex_score = min(0.94, 0.45 * hex_vert_match + 0.35 * min(1.0, straight_frac / 0.55) + 0.20 * min(1.0, curv_cv))
             if taper >= 1.18 and bot_to_mid <= 0.82:
-                hex_score *= 0.55  # Teardrop Aviators taper sharply at the bottom unlike symmetric Hexagons
+                hex_score *= 0.55  # Asymmetric tapered polygons are Geometric rather than regular Hexagonal
             scores["Hexagonal"] = hex_score
 
         oct_vert_match = 1.0 if (round(verts) == 8 or round(corner_peaks) == 8) else (
             0.65 if (7 <= verts <= 9 and 7 <= corner_peaks <= 9) else 0.0
         )
-        if oct_vert_match > 0 and curv_cv >= 0.60 and straight_frac >= 0.30:
+        if oct_vert_match > 0 and curv_cv >= 0.60 and straight_frac >= 0.30 and taper < 1.16:
             scores["Octagonal"] = min(0.93, 0.45 * oct_vert_match + 0.35 * min(1.0, straight_frac / 0.48) + 0.20 * min(1.0, curv_cv))
 
-        # Distinct irregular / 5-sided / 7-sided / faceted polygons (not 4-sided Wayfarer/Rectangle/Square)
-        is_multi_facet_poly = (round(verts) in (5, 7) or round(corner_peaks) in (5, 7) or (verts >= 5 and extent < 0.78))
-        if is_multi_facet_poly and ellipse_rmse >= 0.050 and straight_frac >= 0.38 and upsweep < 0.08:
-            geom_base = 0.52 + 0.26 * min(1.0, curv_cv / 1.1) + 0.22 * min(1.0, straight_frac / 0.65)
-            if scores["Hexagonal"] < 0.72 and scores["Octagonal"] < 0.72 and scores["Square"] < 0.75:
-                scores["Geometric"] = min(0.92, geom_base)
+        # Geometric: irregular 5/7-sided polygons, asymmetric/tapered faceted polygons (even with rounded corners),
+        # or flat-top multi-corner polygons that are neither regular Square/Rectangle nor regular Hexagon/Octagon
+        has_multi_corners = (
+            round(verts) in (5, 7)
+            or round(corner_peaks) in (5, 7)
+            or (verts_fine >= 6 and taper >= 1.14 and straight_frac >= 0.30)
+            or (verts >= 5 and extent < 0.84 and curv_cv >= 0.72 and straight_frac >= 0.28)
+        )
+        if has_multi_corners and upsweep < 0.045:
+            geom_base = (
+                0.48
+                + 0.24 * min(1.0, curv_cv / 1.05)
+                + 0.20 * min(1.0, straight_frac / 0.55)
+                + (0.10 if top_flat <= 0.015 else 0.0)
+            )
+            if scores["Hexagonal"] < 0.74 and scores["Octagonal"] < 0.74 and scores["Square"] < 0.76:
+                scores["Geometric"] = min(0.94, geom_base)
 
     # 5. Cat-Eye: upswept outer upper corners (both sharp vintage and soft modern cat-eyes)
-    if upsweep >= 0.032:
+    if upsweep >= 0.025:
         cat_score = min(0.95, 0.56 * min(1.0, upsweep / 0.12) + 0.24 * min(1.0, straight_frac / 0.60) + 0.20 * (1.0 if aspect >= 1.0 else 0.6))
         if rim_cues.get("fgDensity", 0.3) >= 0.15 and taper >= 1.08:
             cat_score = min(0.96, cat_score + 0.14)
@@ -615,15 +914,17 @@ def _classify_frame_shape(
     # 6. Wayfarer: trapezoidal top wider than bottom, wide flat bottom (botToMid >= 0.76), sturdy rim
     if taper >= 1.12 and bot_to_mid >= 0.76 and upsweep < 0.09 and 1.02 <= aspect <= 1.78:
         way_score = min(0.93, 0.45 * min(1.0, (taper - 1.0) / 0.22) + 0.30 * min(1.0, extent / 0.86) + 0.25 * (1.0 if rim_type == "Full-Rim" else 0.7))
-        if round(verts) == 5 and bot_to_mid < 0.82:
-            way_score *= 0.72
+        if round(verts) >= 5 and bot_to_mid < 0.82:
+            way_score *= 0.68
         scores["Wayfarer"] = way_score
 
-    # 7. Aviator: flat/double-bar top, teardrop lower profile, thin/medium metal silhouette
-    if taper >= 1.12 and bot_to_mid <= 0.88 and 0.90 <= aspect <= 1.38 and upsweep < 0.035:
+    # 7. Aviator: flat/double-bar top, teardrop lower profile, smooth curved bottom (penalize faceted polygons)
+    if taper >= 1.12 and bot_to_mid <= 0.88 and 0.90 <= aspect <= 1.38 and upsweep < 0.025:
         fg_d = rim_cues.get("fgDensity", 0.3)
         avi_score = min(0.94, 0.42 * min(1.0, (taper - 1.0) / 0.32) + 0.38 * min(1.0, (1.0 - bot_to_mid) / 0.25) + 0.20 * (1.0 if fg_d < 0.26 else 0.55))
-        if fg_d >= 0.28 and rim_type == "Full-Rim":
+        if straight_frac >= 0.34 and corner_peaks >= 6:
+            avi_score *= 0.48
+        elif fg_d >= 0.28 and rim_type == "Full-Rim":
             avi_score *= 0.65
         scores["Aviator"] = avi_score
 
@@ -660,12 +961,27 @@ def _classify_frame_shape(
     if frame_aspect <= 2.15 and aspect <= 1.18 and fg_density >= 0.22 and rim_type == "Full-Rim":
         scores["Oversized"] = min(0.78, 0.45 + 0.28 * min(1.0, (2.25 - frame_aspect) / 0.6))
 
+    # Blend with trained scikit-learn ML classifier when available
+    ml_bundle = _load_shape_model() if use_ml_model else None
+    if ml_bundle is not None:
+        try:
+            clf = ml_bundle["model"]
+            feat_vec = extract_shape_feature_vector(avg, rim_cues, frame_aspect, symmetry).reshape(1, -1)
+            probs = clf.predict_proba(feat_vec)[0]
+            for cls_name, prob in zip(clf.classes_, probs):
+                if cls_name in scores:
+                    rule_s = scores[cls_name]
+                    scores[cls_name] = 0.55 * float(prob) + 0.45 * rule_s
+        except Exception:
+            pass
+
     sorted_scores = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
     best_shape, best_score = sorted_scores[0]
     second_score = sorted_scores[1][1] if len(sorted_scores) > 1 else 0.0
     margin = best_score - second_score
 
-    alternatives = [s for s, sc in sorted_scores[1:4] if sc >= 0.35]
+    # Always provide 2nd-best and 3rd-best predictions when non-trivial
+    alternatives = [s for s, sc in sorted_scores[1:3] if sc >= 0.05]
 
     proportions = {
         "frameAspectRatio": frame_aspect,
@@ -679,10 +995,10 @@ def _classify_frame_shape(
         "imageBasedEstimateOnly": True,
     }
 
-    if best_score < 0.42:
+    if best_score < 0.36:
         return "Other / Unknown", round(best_score, 2), alternatives, {k: round(v, 2) for k, v in sorted_scores[:5]}, proportions
 
-    calibrated_conf = round(min(0.95, max(0.35, best_score * 0.75 + min(0.20, margin * 0.5))), 2)
+    calibrated_conf = round(min(0.96, max(0.38, best_score * 0.78 + min(0.22, margin * 0.55))), 2)
     return best_shape, calibrated_conf, alternatives, {k: round(v, 2) for k, v in sorted_scores[:5]}, proportions
 
 
@@ -698,7 +1014,9 @@ class FrameVisualAnalyzer:
         image_bytes_list: List[bytes],
         frame_shape: Optional[str] = None,
         brand: Optional[str] = None,
+        category: Optional[str] = None,
     ) -> Dict[str, Any]:
+        is_sunglasses = bool(category and "sun" in category.lower())
         if not image_bytes_list:
             return {
                 "success": False,
@@ -728,6 +1046,11 @@ class FrameVisualAnalyzer:
                     "color": "Unknown",
                     "color_family": "Classic",
                     "color_conf": 0.0,
+                    "secondary_color": None,
+                    "color_finish": "Unknown",
+                    "is_metallic": False,
+                    "lens_tint": None,
+                    "is_gradient": False,
                     "rim_type": "Unknown",
                     "material": "Unknown",
                     "rim_conf": 0.0,
@@ -743,10 +1066,13 @@ class FrameVisualAnalyzer:
             y_min, y_max = int(np.min(ys)), int(np.max(ys))
             bbox = (x_min, y_min, max(1, x_max - x_min + 1), max(1, y_max - y_min + 1))
 
-            color_name, color_family, color_conf = _classify_color(bgr, fg_mask)
+            color_name, color_family, color_conf, sec_color, finish, is_metallic = _classify_color_rich(bgr, fg_mask)
             rim_type, material, rim_conf, rim_cues = _analyze_rim_and_material(bgr, fg_mask, bbox)
             det_shape, shape_conf, alts, shape_scores, proportions = _classify_frame_shape(
                 closed_mask, bbox, rim_type, rim_cues
+            )
+            lens_tint, is_gradient = (
+                _analyze_sunglasses_lens_tint(bgr, bbox) if is_sunglasses else (None, False)
             )
             if not clarity_ok:
                 shape_conf = min(shape_conf, 0.42)
@@ -761,6 +1087,11 @@ class FrameVisualAnalyzer:
                 "color": color_name,
                 "color_family": color_family,
                 "color_conf": color_conf,
+                "secondary_color": sec_color,
+                "color_finish": finish,
+                "is_metallic": is_metallic,
+                "lens_tint": lens_tint,
+                "is_gradient": is_gradient,
                 "rim_type": rim_type,
                 "material": material,
                 "rim_conf": rim_conf,
@@ -838,14 +1169,19 @@ class FrameVisualAnalyzer:
 
         brand_prefix = f"{brand.strip()} " if brand and brand.strip() else ""
         color_prefix = f"{final_color} " if final_color != "Unknown" else ""
-        suggested_name = f"{brand_prefix}{color_prefix}{frame_label} Frame".strip()
+        rim_suffix = f" {final_rim}" if final_rim == "Rimless" else ""
+        noun = "Sunglasses" if is_sunglasses else "Frame"
+        suggested_name = f"{brand_prefix}{color_prefix}{frame_label}{rim_suffix} {noun}".strip()
 
-        desc_parts = [f"{frame_label} spectacle frame"]
+        desc_parts = [f"{frame_label} {'sunglasses' if is_sunglasses else 'spectacle frame'}"]
         if final_color != "Unknown":
-            desc_parts.append(f"in a {final_color.lower()} finish")
+            sec_note = f" with {primary.get('secondary_color').lower()} accents" if primary.get("secondary_color") else ""
+            desc_parts.append(f"in a {final_color.lower()} finish{sec_note}")
         if final_rim != "Unknown" or final_material != "Unknown":
             rim_mat = " ".join(p.lower() for p in [final_rim, final_material] if p != "Unknown")
             desc_parts.append(f"featuring {rim_mat} construction")
+        if is_sunglasses and primary.get("lens_tint"):
+            desc_parts.append(f"and {primary['lens_tint'].lower()} lenses")
         view_note = (
             f" Visually analyzed across {len(view_results)} product views."
             if len(view_results) > 1
@@ -872,6 +1208,7 @@ class FrameVisualAnalyzer:
 
         return {
             "success": True,
+            "category": "Sunglasses" if is_sunglasses else "Normal Glasses",
             "viewsAnalyzed": len(view_results),
             "isClaritySufficient": primary_clarity_ok,
             "laplacianSharpness": primary.get("laplacianSharpness", 0.0),
@@ -883,11 +1220,17 @@ class FrameVisualAnalyzer:
             "alternativeShapes": alternatives,
             "shapeScores": primary.get("shape_scores", {}),
             "color": final_color,
+            "secondaryColor": primary.get("secondary_color"),
             "colorFamily": final_color_family,
+            "colorFinish": primary.get("color_finish", "Unknown"),
+            "isMetallic": bool(primary.get("is_metallic", False)),
             "colorConfidence": color_conf,
             "material": final_material,
+            "materialConfidence": primary.get("rim_conf", 0.0),
             "rimType": final_rim,
             "style": style,
+            "lensTint": primary.get("lens_tint"),
+            "isGradientLens": bool(primary.get("is_gradient", False)),
             "designCategory": design_category,
             "visualProportions": primary["proportions"],
             "hasTransparentBackground": primary["hasTransparentBackground"],

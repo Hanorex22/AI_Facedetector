@@ -45,8 +45,8 @@ import {
 const FRAME_ASSET_CACHE: Record<string, HTMLImageElement> = {};
 const FRAME_ANCHORS_CACHE: Record<string, Partial<FrameTryOnAnchors>> = {};
 const FALLBACK_FRAME_ASPECT = 220 / 600;
-const FRAME_WIDTH_IPD_RATIO = 2.04;
-const FRAME_WIDTH_EYE_SPAN_RATIO = 1.38;
+const FRAME_WIDTH_IPD_RATIO = 1.98;
+const FRAME_WIDTH_EYE_SPAN_RATIO = 1.34;
 const DEFAULT_LENS_SPAN_NORM = 0.50;
 const DEFAULT_EYE_LINE_Y_NORM = 0.48;
 const FACE_LOST_GRACE_MS = 550;
@@ -164,26 +164,26 @@ function computeOverlay(
     const eyesMidX = (lx + rx) / 2;
     const eyesMidY = (ly + ry) / 2;
 
-    // Anchor horizontally at eyes midpoint blended gently with nose bridge top
-    const nb = anchors.noseBridgeTop || anchors.noseBridgeMid;
-    if (nb) {
-      const nbX = rx0 + nb.x * rw;
-      const nbY = ry0 + nb.y * rh;
-      eyeCX = eyesMidX * 0.82 + nbX * 0.18;
-      // Align eyes slightly below bridge top without pushing frame over eyebrows
-      eyeCY = eyesMidY * 0.78 + nbY * 0.22;
+    // Anchor horizontally at eyes midpoint blended gently with nose bridge saddle (6)
+    const nbMid = anchors.noseBridgeMid || anchors.noseBridgeTop;
+    if (nbMid) {
+      const nbX = rx0 + nbMid.x * rw;
+      const nbY = ry0 + nbMid.y * rh;
+      eyeCX = eyesMidX * 0.84 + nbX * 0.16;
+      // Align pupil eye-line directly with eyes (only 8% bridge-mid anchor so upper rim never covers eyebrows)
+      eyeCY = eyesMidY * 0.92 + nbY * 0.08;
     } else {
       eyeCX = eyesMidX;
       eyeCY = eyesMidY;
     }
 
     // Subtle vertical adjustment for head pitch
-    eyeCY += (pitchDeg / 25) * (rh * 0.012);
+    eyeCY += (pitchDeg / 25) * (rh * 0.010);
 
     const ipdPx = Math.hypot(rx - lx, ry - ly);
 
     // Primary scale: match the frame's ACTUAL measured lens-center spacing to customer IPD
-    let lensAnchoredW = (ipdPx * 1.03) / lensSpanNorm;
+    const lensAnchoredW = (ipdPx * 0.99) / lensSpanNorm;
 
     // Cross-check with outer eye corner span for stability across wide/close-set eyes
     let spanRefW = ipdPx * FRAME_WIDTH_IPD_RATIO;
@@ -200,13 +200,13 @@ function computeOverlay(
 
     frameW = lensAnchoredW * 0.72 + spanRefW * 0.28;
 
-    // Clamp strictly relative to cheekbone width so frames never appear oversized or tiny
+    // Clamp proportionally to outer cheekbone width (0.82 - 0.98) so frames sit naturally
     if (anchors.leftCheek && anchors.rightCheek) {
       const lcx = rx0 + anchors.leftCheek.x * rw;
       const rcx = rx0 + anchors.rightCheek.x * rw;
       const faceW = Math.abs(rcx - lcx);
       if (faceW > 20) {
-        frameW = Math.max(faceW * 0.86, Math.min(faceW * 1.05, frameW));
+        frameW = Math.max(faceW * 0.82, Math.min(faceW * 0.98, frameW));
       }
     }
 
@@ -250,6 +250,43 @@ function computeOverlay(
     anchorBridgeX,
     anchorEyeLineY,
   };
+}
+
+/**
+ * Validate geometric fitting alignment before showing Try-On as ready.
+ */
+function validateFitting(
+  anchors: FaceAnchors | null,
+  confidence: number,
+  yawDeg: number,
+  finalW: number,
+  rw: number,
+  drawRect?: DrawRect
+): { valid: boolean; warning: string | null } {
+  if (!anchors) return { valid: false, warning: "No facial landmarks detected yet." };
+  if (confidence < 0.65) {
+    return { valid: false, warning: "Low facial landmark confidence — move to brighter, even lighting." };
+  }
+  if (Math.abs(yawDeg) > 28) {
+    return { valid: false, warning: "Head turned too far — face closer to the camera for accurate fitting." };
+  }
+  const rx0 = drawRect ? drawRect.dx : 0;
+  const activeW = drawRect ? drawRect.dw : rw;
+  if (anchors.leftCheek && anchors.rightCheek) {
+    const faceW = Math.abs((anchors.rightCheek.x - anchors.leftCheek.x) * activeW);
+    if (faceW > 20) {
+      const ratio = finalW / faceW;
+      if (ratio < 0.68 || ratio > 1.28) {
+        return { valid: false, warning: "Frame scale out of normal facial proportion — adjust Frame Scale or center face." };
+      }
+    }
+  }
+  const lcx = rx0 + anchors.leftEyeCenter.x * activeW;
+  const rcx = rx0 + anchors.rightEyeCenter.x * activeW;
+  if (rcx - lcx < 16) {
+    return { valid: false, warning: "Move closer so both eyes are clearly visible." };
+  }
+  return { valid: true, warning: null };
 }
 
 /**
@@ -362,45 +399,49 @@ function drawSpectacleOverlay(
       cheekPt?: { x: number; y: number },
     ) => {
       // Visibility/occlusion driven by head yaw:
-      // yawDeg > 0 => customer turned right => right ear hides, left temple visible
-      // yawDeg < 0 => customer turned left  => left ear hides, right temple visible
-      const sideFactor = side === "left" ? yawDeg : -yawDeg;
+      // yawDeg > 0 => right cheek/ear faces camera (right visible), left ear hidden behind head
+      // yawDeg < 0 => left cheek/ear faces camera (left visible), right ear hidden behind head
+      const sideFactor = side === "right" ? yawDeg : -yawDeg;
+
+      // On straight front-facing poses (|yaw| <= 4 deg), temples recede straight into depth
+      // behind the front frame endpieces rather than sticking out sideways.
+      if (Math.abs(yawDeg) <= 4.0) {
+        return;
+      }
+
       // Hide far-side arm smoothly behind the head when turned away
-      let opacity = 0.72;
-      if (sideFactor < -6) {
-        opacity = Math.max(0.0, 0.72 - ((-sideFactor - 6) / 14) * 0.72);
-      } else if (sideFactor > 4) {
-        opacity = Math.min(0.88, 0.72 + ((sideFactor - 4) / 20) * 0.16);
+      let opacity = 0.0;
+      if (sideFactor > 4.0) {
+        opacity = Math.min(0.86, 0.35 + ((sideFactor - 4.0) / 18.0) * 0.51);
       }
       if (opacity <= 0.04) return;
 
-      // Estimate ear target in canvas coordinates using MediaPipe ear/temple/cheek landmarks
-      const fallbackDir = side === "left" ? -1 : 1;
-      let targetX = hinge.x + fallbackDir * finalW * 0.09;
-      let targetY = hinge.y + finalH * 0.10;
-
+      // Extend smoothly from exact outer hinge toward visible ear/temple landmark along head side
       const refPt = earPt || templePt || cheekPt;
+      const sideDir = side === "left" ? -1 : 1;
+      let targetX = hinge.x + sideDir * finalW * 0.14;
+      let targetY = hinge.y + finalH * 0.12;
+
       if (refPt) {
         const refX = rx0 + refPt.x * rw;
         const refY = ry0 + refPt.y * rh;
-        // Clamp target so arm stays tightly along side of head & never shoots wildly outward
         const dx = refX - hinge.x;
-        const maxReachX = finalW * (sideFactor > 4 ? 0.24 : 0.12);
-        const clampedDx =
-          side === "left"
-            ? Math.max(-maxReachX, Math.min(finalW * 0.02, dx))
-            : Math.min(maxReachX, Math.max(-finalW * 0.02, dx));
-        // If head is facing straight forward, draw subtle receding temple stub toward ear
-        targetX = hinge.x + clampedDx;
-        targetY = refY * 0.45 + (hinge.y + finalH * 0.08) * 0.55;
+        // Only extend outward/backward toward the ear side (never inward across the lens/eye)
+        const outwardDx = side === "left" ? Math.min(-4, dx) : Math.max(4, dx);
+        const maxReachX = finalW * 0.28;
+        targetX =
+          hinge.x +
+          (side === "left"
+            ? Math.max(-maxReachX, outwardDx)
+            : Math.min(maxReachX, outwardDx));
+        targetY = refY * 0.50 + (hinge.y + finalH * 0.10) * 0.50;
       }
 
       const armLen = Math.hypot(targetX - hinge.x, targetY - hinge.y);
-      if (armLen < 3) return;
+      if (armLen < 4) return;
 
-      // Gentle downward ear curve control point
       const ctrlX = (hinge.x + targetX) * 0.5;
-      const ctrlY = hinge.y + (targetY - hinge.y) * 0.25;
+      const ctrlY = hinge.y + (targetY - hinge.y) * 0.22;
 
       ctx.save();
       ctx.globalAlpha = opacity;
@@ -408,18 +449,18 @@ function drawSpectacleOverlay(
       ctx.lineJoin = "round";
 
       // Subtle shadow behind temple arm against cheek/temple skin
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.28)";
-      ctx.lineWidth = armThickness + 1.5;
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.26)";
+      ctx.lineWidth = armThickness + 1.4;
       ctx.beginPath();
-      ctx.moveTo(hinge.x, hinge.y + 1.5);
-      ctx.quadraticCurveTo(ctrlX, ctrlY + 1.5, targetX, targetY + 1.5);
+      ctx.moveTo(hinge.x, hinge.y + 1.2);
+      ctx.quadraticCurveTo(ctrlX, ctrlY + 1.2, targetX, targetY + 1.2);
       ctx.stroke();
 
-      // Actual product-colored temple arm tapering softly toward the ear
+      // Product-colored temple arm tapering softly toward the ear
       const grad = ctx.createLinearGradient(hinge.x, hinge.y, targetX, targetY);
       grad.addColorStop(0, templeColor);
       grad.addColorStop(0.75, templeColor);
-      grad.addColorStop(1, "rgba(0, 0, 0, 0.35)");
+      grad.addColorStop(1, "rgba(0, 0, 0, 0.30)");
       ctx.strokeStyle = grad;
       ctx.lineWidth = armThickness;
       ctx.beginPath();
@@ -491,8 +532,8 @@ function drawSpectacleOverlay(
 
 function resolveStaticPhotoUrl(url: string | null): string | null {
   if (!url) return null;
-  if (url.startsWith("/storage/") && typeof window !== "undefined" && window.location.port !== "3000") {
-    const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
+  if (url.startsWith("/storage/") && typeof window !== "undefined" && window.location.port !== "3000" && window.location.protocol !== "https:") {
+    const apiBase = process.env.NEXT_PUBLIC_API_URL || `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
     return `${apiBase.replace(/\/api\/v1\/?$/, "")}${url}`;
   }
   return url;
@@ -518,6 +559,7 @@ export default function TryOnPage() {
 
   const [isCameraMode, setIsCameraMode] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [fitWarning, setFitWarning] = useState<string | null>(null);
   const [tryOnStage, setTryOnStage] = useState<TryOnStage>("Loading selected frame...");
   const [isSaved, setIsSaved] = useState(false);
   const [isFavorited, setIsFavorited] = useState(false);
@@ -649,7 +691,7 @@ export default function TryOnPage() {
     setTryOnStage("Loading selected frame...");
 
     try {
-      const cacheKey = `v5_${frame.image_url || ""}_${frame.category || ""}_${frame.shape || ""}`;
+      const cacheKey = `v6_${frame.image_url || ""}_${frame.category || ""}_${frame.shape || ""}`;
       const [img, productAnchors] = await Promise.all([
         loadFrameImage(frame.id, cacheKey),
         loadFrameAnchors(frame.id, cacheKey),
@@ -774,6 +816,16 @@ export default function TryOnPage() {
     // In camera mode, pause showing the overlay if face tracking is lost past grace window
     if (isCameraMode && !anchors && mpReady) {
       return;
+    }
+
+    if (anchors) {
+      const imgAspect = frameImgRef.current.naturalHeight / Math.max(1, frameImgRef.current.naturalWidth);
+      const ov = computeOverlay(
+        cw, ch, anchors, scale, offsetX, offsetY, rotationDeg, yawDeg, pitchDeg,
+        currentFrame?.size || "Medium", imgAspect, drawRect, frameDims, frameAnchorsRef.current
+      );
+      const check = validateFitting(anchors, activeRes?.confidence ?? 0.9, yawDeg, ov.finalW, cw, drawRect);
+      setFitWarning((prev) => (prev === check.warning ? prev : check.warning));
     }
 
     drawSpectacleOverlay(
@@ -1221,10 +1273,15 @@ export default function TryOnPage() {
               className="w-full h-full object-cover cursor-grab active:cursor-grabbing"
             />
 
-            {/* Face lost / aligning HUD indicator (never baked into captured PNG) */}
+            {/* Face lost / fitting validation HUD indicator (never baked into captured PNG) */}
             {isCameraMode && mpReady && !faceDetected && (
               <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 rounded-full bg-black/75 border border-amber-400/50 px-4 py-1.5 text-xs font-semibold text-amber-300 backdrop-blur-md">
                 Move into view & face camera — detecting face landmarks
+              </div>
+            )}
+            {fitWarning && (faceDetected || !isCameraMode) && (
+              <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 rounded-full bg-black/75 border border-amber-400/50 px-4 py-1.5 text-xs font-semibold text-amber-300 backdrop-blur-md">
+                {fitWarning}
               </div>
             )}
 
